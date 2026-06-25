@@ -40,6 +40,8 @@ rust-version = "1.96"
 thiserror = "2.0"
 proptest = "1.11"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+libc = "0.2"
+tempfile = "3"
 
 # Constitution-as-lints. Inherited by every member via `[lints] workspace = true`.
 [workspace.lints.rust]

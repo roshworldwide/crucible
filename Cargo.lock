@@ -168,6 +168,12 @@ version = "0.0.0"
 [[package]]
 name = "crucible-gguf"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "crucible-metal"

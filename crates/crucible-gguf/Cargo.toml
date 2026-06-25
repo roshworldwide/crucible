@@ -6,5 +6,17 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+thiserror = { workspace = true }
+
+# mmap is hand-rolled via libc FFI (CLAUDE.md §2.3) and only on unix; other targets
+# fall back to std::fs::read, so libc is a unix-only dependency.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
