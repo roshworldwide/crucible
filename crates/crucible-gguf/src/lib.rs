@@ -9,8 +9,8 @@
 //! supplies that slice via a read-only `mmap` (unix) or `std::fs::read` (elsewhere). See
 //! `CLAUDE.md` for the constitution and `ARCHITECTURE.md` for the `unsafe` inventory.
 //!
-//! **Status:** Milestone 2 — parser + mmap loader + FP32/FP16/Q8_0 dequant (M2a). The
-//! K-quants (Q4_K, Q6_K) land in M2b. Big-endian GGUF is not yet supported.
+//! **Status:** Milestone 2 — parser + mmap loader + dequant for FP32/FP16/Q8_0 (M2a)
+//! and the K-quants Q4_K/Q6_K (M2b). Big-endian GGUF is not yet supported.
 
 mod dequant;
 mod error;
