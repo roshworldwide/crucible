@@ -31,6 +31,16 @@ version = "0.0.0"
 edition = "2021"
 rust-version = "1.96"
 
+# Centralized dependency versions — crates inherit with `{ workspace = true }`.
+# None of these (nor their transitive deps) may be a forbidden crate (§2.1); the
+# `cargo xtask lint-deps` Cargo.lock scan enforces that. proptest/criterion are
+# dev-only. criterion runs with default features off (no rayon/plotters) to keep
+# the dependency tree small and the air-gapped build lean.
+[workspace.dependencies]
+thiserror = "2.0"
+proptest = "1.11"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
 # Constitution-as-lints. Inherited by every member via `[lints] workspace = true`.
 [workspace.lints.rust]
 # §2.3 Memory safety: `unsafe` is denied everywhere by default. The three crates

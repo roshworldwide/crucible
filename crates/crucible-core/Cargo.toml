@@ -6,5 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "gemm"
+harness = false
+
 [lints]
 workspace = true

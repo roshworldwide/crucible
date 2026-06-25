@@ -9,7 +9,19 @@
 //! air-gapped LLM runtime. See `CLAUDE.md` for the constitution and
 //! `ARCHITECTURE.md` for component responsibilities and the `unsafe` inventory.
 //!
-//! **Status:** Milestone 0 scaffold — module layout only, no functionality yet.
+//! **Status:** Milestone 1 (in progress) — error types, an owned [`Tensor`], the
+//! SIMD [`dot`] primitive, and [`matmul`]/[`matmul_bt`] are implemented. Softmax and
+//! RMSNorm land in M1b; FlashAttention tiling is later work.
+
+pub mod error;
+pub mod gemm;
+pub mod simd;
+pub mod tensor;
+
+pub use error::{CoreError, Result};
+pub use gemm::{matmul, matmul_bt};
+pub use simd::{dot, dot_checked};
+pub use tensor::Tensor;
 
 /// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-core";
