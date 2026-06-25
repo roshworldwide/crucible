@@ -1,0 +1,15 @@
+[package]
+name = "crucible-metal"
+description = "Optional Metal GPU kernels for Apple Silicon (feature `metal`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Off by default. When enabled, this crate links Metal via FFI; the engine falls
+# back to the CPU SIMD kernels in crucible-core when the feature is absent.
+metal = []
+
+[lints]
+workspace = true

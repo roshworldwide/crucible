@@ -1,0 +1,10 @@
+[package]
+name = "crucible-scheduler"
+description = "Within-tenant continuous batching, priority queues, and preemption."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

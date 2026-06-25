@@ -1,0 +1,14 @@
+[package]
+name = "crucible-server"
+description = "Server binary: TOML config, CLI, and engine wiring."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# NOTE: this binary reaches the network only transitively via crucible-net (§4).
+# Config (TOML/serde), CLI parsing, and the crucible-net dependency land in the
+# milestone that wires the server, so M0 builds fully offline.

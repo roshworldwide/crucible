@@ -1,0 +1,10 @@
+[package]
+name = "xtask"
+description = "Crucible developer tasks: lint-no-outbound, dependency lint, and fixtures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

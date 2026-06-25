@@ -1,0 +1,10 @@
+[package]
+name = "crucible-engine"
+description = "Orchestration: ties model, cache, scheduler, and sampler together."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

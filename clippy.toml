@@ -1,0 +1,6 @@
+# Exempts test code from the §2.6 `unwrap()` / `expect()` / `panic!` denies declared
+# in `[workspace.lints.clippy]` (root Cargo.toml). Library code is still held to the
+# rule; tests, which legitimately unwrap fixtures and assert via panic, are not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

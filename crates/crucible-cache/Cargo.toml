@@ -1,0 +1,10 @@
+[package]
+name = "crucible-cache"
+description = "Paged KV cache: page allocator, per-tenant page table, and LRU eviction within a namespace."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

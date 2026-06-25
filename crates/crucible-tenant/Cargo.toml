@@ -1,0 +1,10 @@
+[package]
+name = "crucible-tenant"
+description = "Tenant registry: 256-bit identities (ChaCha20 CSPRNG) and AES-256 page tags."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

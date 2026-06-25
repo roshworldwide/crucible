@@ -1,0 +1,10 @@
+[package]
+name = "crucible-sampler"
+description = "Token sampling: greedy, temperature, top-K, top-P, min-P, with an explicitly seeded RNG."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

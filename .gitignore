@@ -1,0 +1,21 @@
+# Build artifacts
+/target
+**/*.rs.bk
+
+# Model weights and fixtures are large and air-gapped — never committed.
+*.gguf
+*.bin
+*.safetensors
+/models/
+/fixtures/models/
+
+# The reference/ oracle directory is dev-only and may contain PyTorch/llama.cpp
+# checkouts; it must never be linked by a shipped crate (CLAUDE.md §2.1).
+/reference/
+
+# OS / editor cruft
+.DS_Store
+*.swp
+
+# NOTE: Cargo.lock IS committed. The workspace ships a binary (crucible-server),
+# so a locked, reproducible dependency set is part of the air-gap guarantee.

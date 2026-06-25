@@ -1,0 +1,10 @@
+[package]
+name = "crucible-gguf"
+description = "GGUF binary parser, mmap-based loader, and dequantization (Q4_K_M/Q8_0/FP16/FP32)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

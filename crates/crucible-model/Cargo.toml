@@ -1,0 +1,10 @@
+[package]
+name = "crucible-model"
+description = "Model config, weights, RoPE, attention, FFN (SwiGLU/ReLU), RMSNorm, blocks, and the LM head."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

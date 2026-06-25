@@ -1,0 +1,59 @@
+# Crucible — a from-scratch, multi-tenant, air-gapped LLM inference engine.
+#
+# This is a Cargo *virtual workspace*: it has no top-level package, only members.
+# The dependency graph between members IS the architecture — see ARCHITECTURE.md.
+# The `[workspace.lints]` tables below turn the constitution's §2.3 (unsafe) and §2.6
+# (documented APIs; no unwrap/expect/panic) rules into compiler lints, enforced from
+# the first commit. §2.1/§2.2 (forbidden deps / zero-outbound) are enforced separately
+# by `cargo xtask lint-deps` / `lint-no-outbound`; §2.4/§2.5 by tests.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/crucible-core",
+    "crates/crucible-gguf",
+    "crates/crucible-tokenizer",
+    "crates/crucible-model",
+    "crates/crucible-cache",
+    "crates/crucible-sampler",
+    "crates/crucible-tenant",
+    "crates/crucible-scheduler",
+    "crates/crucible-specdec",
+    "crates/crucible-engine",
+    "crates/crucible-net",
+    "crates/crucible-metal",
+    "crates/crucible-server",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.96"
+
+# Constitution-as-lints. Inherited by every member via `[lints] workspace = true`.
+[workspace.lints.rust]
+# §2.3 Memory safety: `unsafe` is denied everywhere by default. The three crates
+# that legitimately need it (crucible-core, crucible-gguf, crucible-metal) opt in
+# with a crate-level `#![allow(unsafe_code)]` carrying a justification. Every other
+# crate physically cannot compile `unsafe` — the §4 "may use unsafe" column is a
+# build-time invariant, not a guideline.
+unsafe_code = "deny"
+# §2.6 Hygiene: every public item must be documented. Surfaced as a warning so
+# `cargo build` stays usable mid-edit; CI promotes it to an error via
+# `cargo clippy ... -D warnings` (see .github/workflows/ci.yml).
+missing_docs = "warn"
+
+# §2.6 Hygiene: no `unwrap()` / `expect()` / `panic!` in library code. These are clippy
+# lints, so they are enforced by `cargo clippy` (run in CI), not by plain `cargo build`.
+# Test code is exempted via `clippy.toml` (`allow-*-in-tests`); the server binary's
+# startup `println!` is unaffected (only unwrap/expect/panic are denied here).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Release profile: math is unforgiving, so keep overflow checks on even in release
+# until we have parity tests guarding every kernel. Revisit once benches exist.
+[profile.release]
+overflow-checks = true

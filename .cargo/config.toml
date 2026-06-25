@@ -1,0 +1,5 @@
+# Enables `cargo xtask <task>` (e.g. `cargo xtask lint-no-outbound`) as shown in
+# CLAUDE.md §8. The runner is pure-std and resolves the workspace root from its own
+# manifest, so it works regardless of the current directory.
+[alias]
+xtask = "run --quiet --package xtask --"

@@ -1,0 +1,10 @@
+[package]
+name = "crucible-core"
+description = "Dtypes, tensors, hand-written SIMD math, GEMM, softmax, and FlashAttention tiling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
