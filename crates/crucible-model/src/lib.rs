@@ -8,12 +8,16 @@
 //! **Status:** Milestone 3 (in progress) — config, weights, and embedding (M3a). RoPE,
 //! attention, FFN, the block stack, and `forward` land in M3b/M3c.
 
+mod attention;
 mod config;
 mod error;
+mod rope;
 mod weights;
 
+pub use attention::attention;
 pub use config::ModelConfig;
 pub use error::{ModelError, Result};
+pub use rope::apply_rope_inplace;
 pub use weights::{LayerWeights, Weights};
 
 use crucible_gguf::GgufFile;
