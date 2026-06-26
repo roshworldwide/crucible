@@ -5,21 +5,27 @@
 //! the forward pass on the hand-written kernels in `crucible-core`. See `CLAUDE.md` for
 //! the constitution. This crate uses no `unsafe`.
 //!
-//! **Status:** Milestone 3 (in progress) — config, weights, and embedding (M3a). RoPE,
-//! attention, FFN, the block stack, and `forward` land in M3b/M3c.
+//! **Status:** Milestone 3 — config, weights, embedding (M3a); RoPE + GQA attention
+//! with 1e-3 parity (M3b); SwiGLU FFN, KV cache, and the end-to-end `forward` (M3c).
+//! Next: tokenizer (M4) and the sampler/engine to drive real generation.
 
 mod attention;
+mod cache;
 mod config;
 mod error;
+mod ffn;
 mod rope;
 mod weights;
 
 pub use attention::attention;
+pub use cache::KvCache;
 pub use config::ModelConfig;
 pub use error::{ModelError, Result};
+pub use ffn::{silu, swiglu};
 pub use rope::apply_rope_inplace;
 pub use weights::{LayerWeights, Weights};
 
+use crucible_core::{matmul_bt, rmsnorm};
 use crucible_gguf::GgufFile;
 use std::path::Path;
 
@@ -82,6 +88,106 @@ impl Model {
             .token_embd
             .get(start..start + d)
             .ok_or_else(oor)
+    }
+
+    /// Allocates a fresh [`KvCache`] sized for this model (one sequence).
+    #[must_use]
+    pub fn new_cache(&self) -> KvCache {
+        KvCache::new(self.config.n_layers, self.config.kv_dim())
+    }
+
+    /// Runs the transformer forward pass for the token at sequence position `pos`,
+    /// appending this token's K/V to `cache`, and returns the next-token logits
+    /// (`[n_vocab]`).
+    ///
+    /// Call once per token in order (prefill = positions `0..prompt_len`; decode = the
+    /// next position), reusing the same `cache`.
+    ///
+    /// # Errors
+    /// [`ModelError::TokenOutOfRange`] for a bad token, or a kernel error.
+    pub fn forward(&self, token_id: usize, pos: usize, cache: &mut KvCache) -> Result<Vec<f32>> {
+        let cfg = &self.config;
+        let d = cfg.d_model;
+        let (q_dim, kv_dim) = (cfg.q_dim(), cfg.kv_dim());
+
+        let mut x = self.embedding(token_id)?.to_vec();
+        let mut normed = vec![0.0f32; d];
+
+        for (l, layer) in self.weights.layers.iter().enumerate() {
+            // --- attention sub-layer ---
+            rmsnorm(&x, &layer.attn_norm, cfg.rms_eps, &mut normed)?;
+            let mut q = vec![0.0f32; q_dim];
+            let mut k = vec![0.0f32; kv_dim];
+            let mut v = vec![0.0f32; kv_dim];
+            matmul_bt(&normed, &layer.wq, &mut q, 1, d, q_dim)?;
+            matmul_bt(&normed, &layer.wk, &mut k, 1, d, kv_dim)?;
+            matmul_bt(&normed, &layer.wv, &mut v, 1, d, kv_dim)?;
+            apply_rope_inplace(
+                &mut q,
+                pos,
+                cfg.n_heads,
+                cfg.head_dim,
+                cfg.rope_dims,
+                cfg.rope_theta,
+            );
+            apply_rope_inplace(
+                &mut k,
+                pos,
+                cfg.n_kv_heads,
+                cfg.head_dim,
+                cfg.rope_dims,
+                cfg.rope_theta,
+            );
+            cache.append(l, &k, &v);
+            let seq_len = cache.seq_len(l);
+            let attn = attention(
+                &q,
+                cache.keys(l),
+                cache.values(l),
+                cfg.n_heads,
+                cfg.n_kv_heads,
+                cfg.head_dim,
+                seq_len,
+            );
+            let mut attn_proj = vec![0.0f32; d];
+            matmul_bt(&attn, &layer.wo, &mut attn_proj, 1, q_dim, d)?;
+            for (xi, &oi) in x.iter_mut().zip(&attn_proj) {
+                *xi += oi;
+            }
+
+            // --- feed-forward sub-layer ---
+            rmsnorm(&x, &layer.ffn_norm, cfg.rms_eps, &mut normed)?;
+            let ffn_out = swiglu(
+                &normed,
+                &layer.w_gate,
+                &layer.w_up,
+                &layer.w_down,
+                d,
+                cfg.ffn_dim,
+            )?;
+            for (xi, &fi) in x.iter_mut().zip(&ffn_out) {
+                *xi += fi;
+            }
+        }
+
+        // --- final norm + LM head ---
+        let mut final_normed = vec![0.0f32; d];
+        rmsnorm(
+            &x,
+            &self.weights.output_norm,
+            cfg.rms_eps,
+            &mut final_normed,
+        )?;
+        let mut logits = vec![0.0f32; cfg.n_vocab];
+        matmul_bt(
+            &final_normed,
+            &self.weights.output,
+            &mut logits,
+            1,
+            d,
+            cfg.n_vocab,
+        )?;
+        Ok(logits)
     }
 }
 
@@ -226,9 +332,13 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::excessive_precision)]
+
     use super::{Model, ModelError};
     use crate::test_support::{toy_gguf, GgufBuilder};
     use crucible_gguf::GgufFile;
+
+    include!("../tests/fixtures/forward_data.rs");
 
     #[test]
     fn loads_config_and_weights() {
@@ -294,5 +404,123 @@ mod tests {
     #[test]
     fn crate_name_matches_package() {
         assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
+    }
+
+    /// Builds a GGUF for the numpy-generated toy model from the `FW_*` fixture consts.
+    fn build_forward_gguf() -> Vec<u8> {
+        let d = FW_D_MODEL;
+        let head_dim = d / FW_N_HEADS;
+        let q_dim = FW_N_HEADS * head_dim;
+        let kv_dim = FW_N_KV_HEADS * head_dim;
+
+        let mut b = GgufBuilder::new();
+        b.kv_string("general.architecture", "llama");
+        b.kv_u64("llama.block_count", FW_N_LAYERS as u64);
+        b.kv_u64("llama.embedding_length", d as u64);
+        b.kv_u64("llama.attention.head_count", FW_N_HEADS as u64);
+        b.kv_u64("llama.attention.head_count_kv", FW_N_KV_HEADS as u64);
+        b.kv_u64("llama.feed_forward_length", FW_FFN_DIM as u64);
+        b.kv_u64("llama.context_length", 16);
+        b.kv_f32("llama.attention.layer_norm_rms_epsilon", FW_EPS);
+        b.kv_f32("llama.rope.freq_base", FW_THETA);
+        let toks: Vec<String> = (0..FW_N_VOCAB).map(|i| format!("t{i}")).collect();
+        let tok_refs: Vec<&str> = toks.iter().map(String::as_str).collect();
+        b.kv_string_array("tokenizer.ggml.tokens", &tok_refs);
+
+        b.tensor(
+            "token_embd.weight",
+            &[d as u64, FW_N_VOCAB as u64],
+            FW_TOKEN_EMBD.to_vec(),
+        );
+        for l in 0..FW_N_LAYERS {
+            let qd = q_dim * d;
+            let kd = kv_dim * d;
+            let fd = FW_FFN_DIM * d;
+            b.tensor(
+                &format!("blk.{l}.attn_norm.weight"),
+                &[d as u64],
+                FW_ATTN_NORM[l * d..(l + 1) * d].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.attn_q.weight"),
+                &[d as u64, q_dim as u64],
+                FW_WQ[l * qd..(l + 1) * qd].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.attn_k.weight"),
+                &[d as u64, kv_dim as u64],
+                FW_WK[l * kd..(l + 1) * kd].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.attn_v.weight"),
+                &[d as u64, kv_dim as u64],
+                FW_WV[l * kd..(l + 1) * kd].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.attn_output.weight"),
+                &[q_dim as u64, d as u64],
+                FW_WO[l * qd..(l + 1) * qd].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.ffn_norm.weight"),
+                &[d as u64],
+                FW_FFN_NORM[l * d..(l + 1) * d].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.ffn_gate.weight"),
+                &[d as u64, FW_FFN_DIM as u64],
+                FW_W_GATE[l * fd..(l + 1) * fd].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.ffn_up.weight"),
+                &[d as u64, FW_FFN_DIM as u64],
+                FW_W_UP[l * fd..(l + 1) * fd].to_vec(),
+            );
+            b.tensor(
+                &format!("blk.{l}.ffn_down.weight"),
+                &[FW_FFN_DIM as u64, d as u64],
+                FW_W_DOWN[l * fd..(l + 1) * fd].to_vec(),
+            );
+        }
+        b.tensor("output_norm.weight", &[d as u64], FW_OUTPUT_NORM.to_vec());
+        b.tensor(
+            "output.weight",
+            &[d as u64, FW_N_VOCAB as u64],
+            FW_OUTPUT.to_vec(),
+        );
+        b.build()
+    }
+
+    fn run_forward(m: &Model) -> Vec<f32> {
+        let mut cache = m.new_cache();
+        let mut logits = Vec::new();
+        for (pos, &tok) in FW_TOKENS.iter().enumerate() {
+            logits = m.forward(tok, pos, &mut cache).unwrap();
+        }
+        logits
+    }
+
+    #[test]
+    fn forward_matches_numpy_reference() {
+        let g = GgufFile::from_bytes(&build_forward_gguf()).unwrap();
+        let m = Model::from_gguf(&g).unwrap();
+        let logits = run_forward(&m);
+        assert_eq!(logits.len(), FW_N_VOCAB);
+        let diff = logits
+            .iter()
+            .zip(FW_EXPECTED)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            diff <= 1e-3,
+            "forward logits max abs diff {diff} exceeds 1e-3"
+        );
+    }
+
+    #[test]
+    fn forward_is_deterministic() {
+        let g = GgufFile::from_bytes(&build_forward_gguf()).unwrap();
+        let m = Model::from_gguf(&g).unwrap();
+        assert_eq!(run_forward(&m), run_forward(&m));
     }
 }
