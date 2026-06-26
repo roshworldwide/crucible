@@ -4,11 +4,12 @@
 //! `LLAMA_VOCAB_TYPE_SPM`, loaded from a GGUF file's `tokenizer.ggml.*` metadata.
 //! Covers Mistral / Llama 2. No `unsafe`; needs no regex. See `CLAUDE.md`.
 //!
-//! **Status:** Milestone 4 — vocab loading + decode (M4a); SPM encode lands in M4b.
-//! The gpt2/byte-level BPE family (Llama 3 / Qwen2) and special-token-aware parsing are
-//! later milestones.
+//! **Status:** Milestone 4 — vocab loading + decode (M4a) and SPM encode (M4b), with the
+//! `decode(encode(t)) == t` roundtrip property tested. The gpt2/byte-level BPE family
+//! (Llama 3 / Qwen2) and special-token-aware parsing are later milestones.
 
 mod decode;
+mod encode;
 mod error;
 mod vocab;
 
@@ -34,6 +35,13 @@ impl Tokenizer {
         Ok(Self {
             vocab: Vocab::from_gguf(g)?,
         })
+    }
+
+    /// Encodes `text` into token ids (SPM merge + byte fallback), optionally adding
+    /// BOS/EOS. Infallible.
+    #[must_use]
+    pub fn encode(&self, text: &str, add_bos: bool, add_eos: bool) -> Vec<u32> {
+        self.vocab.encode(text, add_bos, add_eos)
     }
 
     /// Decodes a token-id sequence back to text.
@@ -278,6 +286,80 @@ mod tests {
             Tokenizer::from_gguf(&g),
             Err(TokenizerError::MissingMetadata("tokenizer.ggml.scores"))
         ));
+    }
+
+    #[test]
+    fn encode_hello_matches_hand_trace() {
+        let t = toy();
+        // "▁hello" merges to ▁he | ll | o == [9, 10, 7] (traced in the M4b design).
+        assert_eq!(t.encode("hello", false, false), vec![9, 10, 7]);
+        // single 'h' merges with the prefix ▁ → "▁h" (id 4).
+        assert_eq!(t.encode("h", false, false), vec![4]);
+        // empty input → just the prefix ▁ (id 3).
+        assert_eq!(t.encode("", false, false), vec![3]);
+    }
+
+    #[test]
+    fn encode_with_bos_eos() {
+        let t = toy();
+        let ids = t.encode("hello", true, true);
+        assert_eq!(ids.first(), Some(&1)); // bos
+        assert_eq!(ids.last(), Some(&2)); // eos
+        assert_eq!(&ids[1..ids.len() - 1], &[9, 10, 7]);
+    }
+
+    #[test]
+    fn encode_byte_fallback_round_trips() {
+        let t = toy();
+        // 'é' (U+00E9 = C3 A9) is not a token → emitted as two byte tokens.
+        let ids = t.encode("é", false, false);
+        assert!(ids.contains(&byte_id(0xC3)) && ids.contains(&byte_id(0xA9)));
+        assert_eq!(t.decode(&ids).unwrap(), "é");
+    }
+
+    #[test]
+    fn encode_is_deterministic() {
+        let t = toy();
+        assert_eq!(
+            t.encode("hello well", false, false),
+            t.encode("hello well", false, false)
+        );
+    }
+
+    mod proptests {
+        use super::toy;
+        use proptest::prelude::*;
+
+        proptest! {
+            /// §7 canonical roundtrip: arbitrary text round-trips through encode→decode
+            /// (byte fallback makes every char representable). `▁` is excluded — SPM
+            /// deliberately conflates it with a space.
+            #[test]
+            fn decode_encode_round_trips(
+                s in any::<String>().prop_map(|s| s.replace('\u{2581}', ""))
+            ) {
+                let t = toy();
+                let ids = t.encode(&s, false, false);
+                prop_assert_eq!(t.decode(&ids).unwrap(), s);
+            }
+
+            /// Re-tokenizing detokenized output yields the same ids (canonical segmentation).
+            #[test]
+            fn encode_decode_is_idempotent(s in "[hel o]{0,40}") {
+                let t = toy();
+                let ids = t.encode(&s, false, false);
+                let text = t.decode(&ids).unwrap();
+                prop_assert_eq!(t.encode(&text, false, false), ids);
+            }
+
+            /// Never panics on arbitrary input.
+            #[test]
+            fn encode_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+                let t = toy();
+                let _ = t.encode(&String::from_utf8_lossy(&bytes), false, false);
+                prop_assert!(true);
+            }
+        }
     }
 
     #[test]

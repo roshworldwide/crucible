@@ -52,23 +52,19 @@ fn parse_byte_token(s: &str) -> Option<u8> {
 /// A loaded SentencePiece ("llama") vocabulary.
 pub struct Vocab {
     pub(crate) tokens: Vec<String>,
-    /// Merge scores. Read by SPM encode (M4b).
-    #[expect(dead_code, reason = "read by SPM encode (M4b)")]
+    /// Merge scores, indexed by id (read by encode).
     pub(crate) scores: Vec<f32>,
     pub(crate) types: Vec<TokenType>,
-    /// Exact piece → id, for bigram lookup. Read by SPM encode (M4b).
-    #[expect(dead_code, reason = "read by SPM encode (M4b)")]
+    /// Exact piece → id, for bigram lookup (read by encode).
     pub(crate) token_to_id: HashMap<String, u32>,
-    /// Raw byte 0..=255 → id of its `<0xNN>` token. Read by byte fallback (M4b).
-    #[expect(dead_code, reason = "read by SPM encode (M4b)")]
+    /// Raw byte 0..=255 → id of its `<0xNN>` token, for byte fallback (read by encode).
     pub(crate) byte_to_id: [Option<u32>; 256],
     /// id → raw byte value, for BYTE-typed tokens (used by decode).
     pub(crate) byte_val: Vec<Option<u8>>,
     pub(crate) bos_id: Option<u32>,
     pub(crate) eos_id: Option<u32>,
     pub(crate) unk_id: Option<u32>,
-    /// `unk_id` resolved to a concrete id (default 0) for panic-free fallback (M4b).
-    #[expect(dead_code, reason = "read by SPM encode (M4b)")]
+    /// `unk_id` resolved to a concrete id (default 0) for panic-free byte fallback.
     pub(crate) unk_resolved: u32,
     /// Whether to prepend a leading `▁` on encode / strip it on decode.
     pub(crate) add_space_prefix: bool,
