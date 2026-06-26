@@ -293,6 +293,15 @@ mod tests {
                 self.f32(x);
             }
         }
+        fn kv_i32_array(&mut self, key: &str, vals: &[i32]) {
+            self.string(key);
+            self.u32(9); // array
+            self.u32(5); // i32 elements
+            self.u64(vals.len() as u64);
+            for &x in vals {
+                self.u32(x as u32); // i32 little-endian bit pattern
+            }
+        }
         fn tensor_info(&mut self, name: &str, dims: &[u64], ty_id: u32, offset: u64) {
             self.string(name);
             self.u32(dims.len() as u32);
@@ -333,6 +342,23 @@ mod tests {
             w.buf.push(q as u8);
         }
         w.buf
+    }
+
+    #[test]
+    fn f32_and_i32_arrays_round_trip() {
+        let mut w = Writer::new();
+        w.header(0, 2);
+        w.kv_f32_array("scores", &[-1.5, 0.0, 2.25]);
+        w.kv_i32_array("types", &[1, 6, -2]);
+        w.pad_to(32);
+        let f = GgufFile::from_bytes(&w.buf).unwrap();
+        assert_eq!(
+            f.metadata().get_f32_array("scores"),
+            Some(&[-1.5, 0.0, 2.25][..])
+        );
+        assert_eq!(f.metadata().get_i32_array("types"), Some(&[1, 6, -2][..]));
+        assert_eq!(f.metadata().get_f32_array("missing"), None);
+        assert_eq!(f.metadata().get_i32_array("scores"), None); // wrong element type
     }
 
     #[test]

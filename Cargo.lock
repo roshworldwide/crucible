@@ -216,6 +216,11 @@ version = "0.0.0"
 [[package]]
 name = "crucible-tokenizer"
 version = "0.0.0"
+dependencies = [
+ "crucible-gguf",
+ "proptest",
+ "thiserror",
+]
 
 [[package]]
 name = "crunchy"

@@ -215,4 +215,22 @@ impl Metadata {
             _ => None,
         }
     }
+
+    /// Returns `key` as an `f32` slice, if present and an array of that type.
+    #[must_use]
+    pub fn get_f32_array(&self, key: &str) -> Option<&[f32]> {
+        match self.0.get(key)? {
+            MetadataValue::Array(MetadataArray::F32(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Returns `key` as an `i32` slice, if present and an array of that type.
+    #[must_use]
+    pub fn get_i32_array(&self, key: &str) -> Option<&[i32]> {
+        match self.0.get(key)? {
+            MetadataValue::Array(MetadataArray::I32(v)) => Some(v),
+            _ => None,
+        }
+    }
 }
