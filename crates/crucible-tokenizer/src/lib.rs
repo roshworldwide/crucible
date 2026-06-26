@@ -253,6 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn decode_preserves_leading_space_content() {
+        let t = toy();
+        // A raw space byte token decodes to a space — NOT stripped (regression: the
+        // encoder-prefix strip must only drop a leading ▁ on the first content piece).
+        assert_eq!(t.decode(&[byte_id(0x20)]).unwrap(), " ");
+        assert_eq!(t.decode(&[byte_id(0x20), 5]).unwrap(), " e");
+        // The ▁-prefixed first piece still has its prefix dropped.
+        assert_eq!(t.decode(&[9, 10, 7]).unwrap(), "hello");
+        // A leading space in the source still round-trips.
+        assert_eq!(t.decode(&t.encode(" e", false, false)).unwrap(), " e");
+    }
+
+    #[test]
     fn decode_rejects_out_of_range() {
         let t = toy();
         assert!(matches!(

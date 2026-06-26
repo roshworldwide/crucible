@@ -71,7 +71,10 @@ impl Vocab {
         out
     }
 
-    /// The core SPM pass (no BOS/EOS): preprocess, build symbols, merge, resegment.
+    /// The core SPM pass (no BOS/EOS): preprocess, build symbols, merge, then emit (with
+    /// byte fallback). No recursive resegmentation is needed: a bigram is only ever queued
+    /// when its concatenated span is a known token, so every merged symbol's span is itself
+    /// a known token.
     fn encode_spm(&self, text: &str, out: &mut Vec<u32>) {
         // 1. Normalize: space → ▁, with one leading ▁ if `add_space_prefix`.
         let mut work = String::with_capacity(text.len() + SPM_SPACE.len_utf8());
