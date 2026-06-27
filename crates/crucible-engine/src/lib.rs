@@ -85,8 +85,10 @@ impl Engine {
     /// Tokenizes (optionally with BOS), prefills the prompt to build the KV cache, then
     /// autoregressively samples and feeds back tokens until the model emits EOS, the
     /// `max_tokens` budget is reached, or the position reaches the model's context length.
-    /// Each call is self-contained (fresh cache + seeded sampler), so `(prompt, seed,
-    /// params)` reproduces the same output (§2.5).
+    /// Each call is self-contained (a fresh cache + a sampler seeded from `params.seed`),
+    /// so identical `(prompt, params)` reproduce the same tokens **on the same build**.
+    /// Cross-architecture bit-identity is governed by `crucible-core`'s SIMD parity (the
+    /// NEON-vs-scalar rounding caveat), not by this loop.
     ///
     /// # Errors
     /// [`EngineError::EmptyPrompt`] if encoding yields no tokens, or a model/sampler error.
@@ -102,6 +104,14 @@ impl Engine {
         }
 
         let ctx = self.model.config().context_length;
+        // Fail loud rather than running the forward pass at illegal positions (the model
+        // does not itself bound `pos` against the context length).
+        if prompt_ids.len() >= ctx {
+            return Err(EngineError::ContextExceeded {
+                prompt_tokens: prompt_ids.len(),
+                context_length: ctx,
+            });
+        }
         let eos = self.tokenizer.eos_id();
         let mut cache = self.model.new_cache();
         let mut sampler = Sampler::new(params.seed);
@@ -382,26 +392,81 @@ mod tests {
     }
 
     #[test]
-    fn respects_max_tokens() {
+    fn fills_exact_token_budget() {
+        // EOS disabled and well under context → exactly max_tokens are generated.
         let e = engine(99);
-        let p = GenerateParams::default().with_max_tokens(3);
-        let out = e.generate("the", &p).unwrap();
-        assert!(out.tokens.len() <= 3);
+        let out = e
+            .generate("the", &GenerateParams::default().with_max_tokens(3))
+            .unwrap();
+        assert_eq!(out.tokens.len(), 3);
         assert!(!out.stopped_on_eos);
         assert!(out.prompt_tokens >= 1); // includes BOS
     }
 
     #[test]
-    fn seeded_stochastic_is_reproducible() {
+    fn greedy_sequence_is_a_known_golden() {
+        // Regression lock on the embed → forward → argmax → feed-back → decode wiring.
         let e = engine(99);
-        let p = GenerateParams::default()
-            .with_max_tokens(8)
-            .with_seed(7)
-            .with_sampling(SamplingParams::greedy().with_temperature(1.0));
-        assert_eq!(
-            e.generate("the cat sat", &p).unwrap().tokens,
+        let out = e
+            .generate("the cat", &GenerateParams::default().with_max_tokens(8))
+            .unwrap();
+        assert_eq!(out.tokens, vec![3, 6, 1, 4, 3, 6, 1, 4]);
+    }
+
+    #[test]
+    fn stops_at_context_length() {
+        // ctx = 32; a short prompt + a large budget drives the decode loop to the context
+        // limit (the third terminator), generating exactly `ctx - prompt_tokens`.
+        let e = engine(99);
+        let out = e
+            .generate("cat", &GenerateParams::default().with_max_tokens(64))
+            .unwrap();
+        assert_eq!(out.prompt_tokens + out.tokens.len(), 32);
+        assert!(!out.stopped_on_eos);
+    }
+
+    #[test]
+    fn prompt_exceeding_context_errors() {
+        let e = engine(99); // ctx = 32
+        let prompt = "cat ".repeat(40); // far more than 32 tokens
+        assert!(matches!(
+            e.generate(&prompt, &GenerateParams::default()),
+            Err(EngineError::ContextExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn max_tokens_zero_generates_nothing() {
+        let e = engine(99);
+        let mut calls = 0;
+        let out = e
+            .generate_stream("the", &GenerateParams::default().with_max_tokens(0), |_| {
+                calls += 1
+            })
+            .unwrap();
+        assert!(out.tokens.is_empty());
+        assert_eq!(out.text, "");
+        assert!(!out.stopped_on_eos);
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn seeded_stochastic_reproducible_and_seed_matters() {
+        let e = engine(99);
+        let stochastic = |seed| {
+            let p = GenerateParams::default()
+                .with_max_tokens(8)
+                .with_seed(seed)
+                .with_sampling(SamplingParams::greedy().with_temperature(1.0));
             e.generate("the cat sat", &p).unwrap().tokens
-        );
+        };
+        let greedy = e
+            .generate("the cat sat", &GenerateParams::default().with_max_tokens(8))
+            .unwrap()
+            .tokens;
+        assert_eq!(stochastic(7), stochastic(7)); // reproducible
+        assert_ne!(stochastic(7), stochastic(8)); // the seed is load-bearing
+        assert_ne!(stochastic(7), greedy); // the RNG path is actually exercised
     }
 
     #[test]

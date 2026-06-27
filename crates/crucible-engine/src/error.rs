@@ -26,6 +26,15 @@ pub enum EngineError {
     #[error("empty prompt: nothing to generate from")]
     EmptyPrompt,
 
+    /// The prompt fills or exceeds the model's context window, leaving no room to generate.
+    #[error("prompt ({prompt_tokens} tokens) does not fit the context length {context_length}")]
+    ContextExceeded {
+        /// Number of prompt tokens (including BOS if added).
+        prompt_tokens: usize,
+        /// The model's context length.
+        context_length: usize,
+    },
+
     /// The model and tokenizer disagree on vocabulary size (a malformed or mismatched file).
     #[error("vocab size mismatch: model {model}, tokenizer {tokenizer}")]
     VocabMismatch {
