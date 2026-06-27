@@ -247,6 +247,11 @@ dependencies = [
 [[package]]
 name = "crucible-scheduler"
 version = "0.0.0"
+dependencies = [
+ "crucible-tenant",
+ "proptest",
+ "thiserror",
+]
 
 [[package]]
 name = "crucible-server"

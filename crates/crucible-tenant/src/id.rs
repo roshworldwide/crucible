@@ -4,9 +4,10 @@ use crate::tag::{tag_bytes, PageTag};
 
 /// A 256-bit tenant identity.
 ///
-/// Opaque and `Copy` so it cheaply keys maps. Construct only via
-/// [`TenantRegistry::register`](crate::TenantRegistry::register).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Opaque and `Copy` so it cheaply keys maps. `Ord` (over the raw 32 bytes) so it can key
+/// ordered maps and serve as a deterministic tie-break — e.g. in `crucible-scheduler`.
+/// Construct only via [`TenantRegistry::register`](crate::TenantRegistry::register).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TenantId([u8; 32]);
 
 impl TenantId {
