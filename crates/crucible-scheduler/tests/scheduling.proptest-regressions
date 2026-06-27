@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6fbf31a67cfc09c02955ba458fa00ea0f3fe3f0bd60989d691b6868cd28a8c34 # shrinks to stride = 1, steps = [Submit { tenant: 0, prio: High }, Submit { tenant: 0, prio: Low }, Submit { tenant: 1, prio: Low }, NextBatch, Submit { tenant: 2, prio: High }, NextBatch, Submit { tenant: 2, prio: Low }, Submit { tenant: 3, prio: Low }, NextBatch, Submit { tenant: 0, prio: Low }, Cancel(212), Submit { tenant: 1, prio: Low }, NextBatch, NextBatch, NextBatch, NextBatch]

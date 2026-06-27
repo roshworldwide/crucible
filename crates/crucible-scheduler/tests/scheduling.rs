@@ -18,9 +18,14 @@ use proptest::test_runner::TestCaseError;
 
 const NT: usize = 4;
 const MAX_BATCH: usize = 3;
-const STRIDE: u64 = 1;
-/// Upper bound enforced by the proptest: `(LEVELS-1)*stride + 2T` (T ≤ NT).
-const BOUND: u64 = (Priority::LEVELS - 1) * STRIDE + 2 * NT as u64;
+
+/// The no-starvation upper bound for a given aging stride: `(LEVELS-1)*stride + 2T`, `T ≤ NT`.
+/// The measured worst case across random sequences is ~7 for `T = NT = 4` at stride 1 (finish/
+/// cancel/refill scenarios push above the simple 1-vs-3 flood's 4), so this leaves a small,
+/// non-flaky margin while still failing on any unbounded (regression) starvation.
+fn bound(stride: u64) -> u64 {
+    (Priority::LEVELS - 1) * stride + 2 * NT as u64
+}
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -46,18 +51,23 @@ fn op_strategy() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn effective(base: u64, wait: u64) -> u64 {
-    base.saturating_add(wait / STRIDE)
+fn effective(base: u64, wait: u64, stride: u64) -> u64 {
+    base.saturating_add(wait / stride)
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
+    /// Invariants hold for any aging stride (so the `wait / stride` aging term is exercised).
     #[test]
-    fn scheduling_invariants(steps in prop::collection::vec(op_strategy(), 0..300)) {
+    fn scheduling_invariants(
+        stride in 1u64..=3,
+        steps in prop::collection::vec(op_strategy(), 0..300),
+    ) {
+        let limit = bound(stride);
         let mut reg = TenantRegistry::new([0xC3u8; 32]);
         let tids: Vec<TenantId> = (0..NT).map(|_| reg.register().id()).collect();
-        let mut s = Scheduler::new(SchedulerConfig::new(MAX_BATCH)).unwrap();
+        let mut s = Scheduler::new(SchedulerConfig::new(MAX_BATCH).with_aging_stride(stride)).unwrap();
 
         // Harness mirrors of liveness/identity (NOT a reimplementation of the policy).
         let mut tenant_of: std::collections::BTreeMap<RequestId, usize> = std::collections::BTreeMap::new();
@@ -157,10 +167,10 @@ proptest! {
                         }
 
                         // (c2) across-tenant: chosen tenant's effective priority dominates.
-                        let eff_c = effective(pre_base[c], pre_wait[c]);
+                        let eff_c = effective(pre_base[c], pre_wait[c], stride);
                         for i in 0..NT {
                             if pre_runnable[i] > 0 {
-                                prop_assert!(eff_c >= effective(pre_base[i], pre_wait[i]),
+                                prop_assert!(eff_c >= effective(pre_base[i], pre_wait[i], stride),
                                     "chosen tenant did not have the max effective priority");
                             }
                         }
@@ -173,8 +183,8 @@ proptest! {
                                 waiting[i] = 0;
                             } else {
                                 waiting[i] += 1;
-                                prop_assert!(waiting[i] <= BOUND,
-                                    "tenant {} starved {} rounds (> {})", i, waiting[i], BOUND);
+                                prop_assert!(waiting[i] <= limit,
+                                    "tenant {} starved {} rounds (> {})", i, waiting[i], limit);
                             }
                         }
                     }
@@ -189,27 +199,30 @@ proptest! {
     }
 }
 
-/// The §7 worst case: one Low tenant kept runnable forever while every other tenant floods
-/// `High`. Aging must keep the Low tenant's wait bounded — it is never starved.
+/// The §7 worst case at every aging stride: one Low tenant kept runnable forever while every
+/// other tenant floods `High`. Aging must keep the Low tenant's wait bounded — never starved.
 #[test]
 fn low_priority_tenant_is_never_starved() {
-    let mut reg = TenantRegistry::new([1u8; 32]);
-    let tids: Vec<TenantId> = (0..NT).map(|_| reg.register().id()).collect();
-    let mut s = Scheduler::new(SchedulerConfig::new(1)).unwrap();
-    s.submit(tids[0], Priority::Low).unwrap(); // one Low request, never finished
+    for stride in 1u64..=3 {
+        let mut reg = TenantRegistry::new([1u8; 32]);
+        let tids: Vec<TenantId> = (0..NT).map(|_| reg.register().id()).collect();
+        let mut s = Scheduler::new(SchedulerConfig::new(1).with_aging_stride(stride)).unwrap();
+        s.submit(tids[0], Priority::Low).unwrap(); // one Low request, never finished
 
-    let mut max_wait = 0u64;
-    for _ in 0..500 {
-        for t in &tids[1..] {
-            s.submit(*t, Priority::High).unwrap();
+        let mut max_wait = 0u64;
+        for _ in 0..500 {
+            for t in &tids[1..] {
+                s.submit(*t, Priority::High).unwrap();
+            }
+            max_wait = max_wait.max(s.wait_rounds(tids[0]).unwrap());
+            s.next_batch().unwrap();
         }
-        max_wait = max_wait.max(s.wait_rounds(tids[0]).unwrap());
-        s.next_batch().unwrap();
+        let limit = bound(stride);
+        assert!(
+            max_wait <= limit,
+            "stride {stride}: Low tenant max wait {max_wait} exceeded bound {limit}"
+        );
     }
-    assert!(
-        max_wait <= BOUND,
-        "Low tenant max wait {max_wait} exceeded bound {BOUND}"
-    );
 }
 
 /// Determinism: the same op sequence on two fresh schedulers yields identical batches (no

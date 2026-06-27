@@ -156,6 +156,55 @@ mod tests {
     }
 
     #[test]
+    fn equal_priority_tenants_rotate_strictly() {
+        // T equal-priority tenants, all continuously runnable, must be served in strict
+        // rotation: every window of T consecutive rounds serves all T tenants exactly once.
+        // This pins the `wait_anchor = served_round + 1` anti-starvation fix — without it the
+        // fixed tenant-id tie-break repeats one tenant and rotation breaks.
+        for nt in [3usize, 4] {
+            let t = tenants(nt);
+            let mut s = Scheduler::new(SchedulerConfig::new(1)).unwrap();
+            let mut served = Vec::new();
+            for _ in 0..(nt * 4) {
+                for ti in &t {
+                    s.submit(id(ti), Priority::Normal).unwrap(); // keep all tenants runnable
+                }
+                served.push(s.next_batch().unwrap().tenant);
+            }
+            for window in served.windows(nt) {
+                let uniq: std::collections::BTreeSet<_> = window.iter().collect();
+                assert_eq!(
+                    uniq.len(),
+                    nt,
+                    "service is not a strict rotation: {served:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aging_stride_paces_overtaking() {
+        // With stride 2, a Normal tenant overtakes a continuously-served High rival only after
+        // `stride * (level gap)` rounds. Pins the `wait / stride` aging term: a `wait * stride`
+        // or `wait` (no division) mutation would let the Normal tenant overtake a round early.
+        let t = tenants(2);
+        let mut s = Scheduler::new(SchedulerConfig::new(1).with_aging_stride(2)).unwrap();
+        let (normal, high) = (id(&t[0]), id(&t[1]));
+        s.submit(normal, Priority::Normal).unwrap();
+
+        let mut served_normal_at = None;
+        for round in 0..10u64 {
+            s.submit(high, Priority::High).unwrap();
+            if s.next_batch().unwrap().tenant == normal {
+                served_normal_at = Some(round);
+                break;
+            }
+        }
+        // gap = High(2) − Normal(1) = 1 level; stride 2 ⇒ overtake at round 2.
+        assert_eq!(served_normal_at, Some(2));
+    }
+
+    #[test]
     fn high_priority_preempts_but_aging_prevents_starvation() {
         let t = tenants(2);
         // stride 1: a Normal tenant ages past a High flood within (LEVELS-1) + T rounds.
