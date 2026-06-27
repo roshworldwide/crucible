@@ -39,9 +39,15 @@ impl Sampler {
 
     /// Samples the next token id from `logits` under `params`.
     ///
-    /// `temperature <= 0` is greedy (argmax). Otherwise the logits are temperature-scaled,
-    /// softmaxed, then truncated by top-K → top-P → min-P, and one token is drawn from the
-    /// renormalized distribution. Always returns an id in `[0, logits.len())`.
+    /// `temperature <= 0` (or NaN) is greedy (argmax). Otherwise the logits are
+    /// temperature-scaled, softmaxed, then truncated by top-K → top-P → min-P, and one
+    /// token is drawn proportional to the surviving candidate probabilities. Always returns
+    /// an id in `[0, logits.len())`.
+    ///
+    /// Note: temperature is applied *before* the truncation filters, which differs from
+    /// llama.cpp's stochastic order. Greedy decoding (the §2.5 bit-identical target) uses
+    /// the separate argmax path and is unaffected; matching the stochastic chain exactly is
+    /// later real-model-parity work.
     ///
     /// # Errors
     /// [`SamplerError::EmptyLogits`] if `logits` is empty.
@@ -49,7 +55,9 @@ impl Sampler {
         if logits.is_empty() {
             return Err(SamplerError::EmptyLogits);
         }
-        if params.temperature <= 0.0 {
+        // `<= 0` and NaN (e.g. a malformed config field) both route to greedy, so the
+        // documented `temperature <= 0 => argmax` contract is never silently bypassed.
+        if params.temperature <= 0.0 || params.temperature.is_nan() {
             return Ok(argmax(logits));
         }
 
@@ -177,13 +185,80 @@ mod tests {
 
     #[test]
     fn top_k_restricts_to_k_highest() {
-        // Ids 3 and 4 have by far the highest logits.
-        let logits = [0.0, 0.1, 0.2, 5.0, 6.0];
-        let p = SamplingParams::greedy().with_temperature(1.0).with_top_k(2);
+        // A flat-ish distribution so the top-K truncation is load-bearing: the tail
+        // would be sampled often without it (proving the filter, not just the shape).
+        let logits = [3.0, 2.9, 2.8, 2.7, 2.6];
         let mut s = Sampler::new(7);
-        for _ in 0..200 {
+        let p = SamplingParams::greedy().with_temperature(1.0).with_top_k(2);
+        for _ in 0..400 {
             let id = s.sample(&logits, &p).unwrap();
-            assert!(id == 3 || id == 4, "sampled {id} outside top-2");
+            assert!(
+                id == 0 || id == 1,
+                "top_k=2 sampled id {id} outside the top 2"
+            );
+        }
+        // With top-K disabled, the tail IS reached.
+        let off = SamplingParams::greedy().with_temperature(1.0);
+        let saw_tail = (0..500).any(|_| s.sample(&logits, &off).unwrap() >= 2);
+        assert!(
+            saw_tail,
+            "flat distribution should reach the tail without top-K"
+        );
+    }
+
+    #[test]
+    fn top_p_nucleus_truncates() {
+        // softmax(ln p) reproduces probs ≈ [0.5, 0.3, 0.15, 0.05].
+        let logits = [0.5f32.ln(), 0.3f32.ln(), 0.15f32.ln(), 0.05f32.ln()];
+        let mut s = Sampler::new(5);
+        // top_p=0.75 keeps {0, 1} (cum 0.5 then 0.8 ≥ 0.75).
+        let p = SamplingParams::greedy()
+            .with_temperature(1.0)
+            .with_top_p(0.75);
+        for _ in 0..300 {
+            let id = s.sample(&logits, &p).unwrap();
+            assert!(id == 0 || id == 1, "top_p=0.75 sampled tail id {id}");
+        }
+        // top_p=0.3: the first token alone reaches 0.5 ≥ 0.3 → only id 0.
+        let p = SamplingParams::greedy()
+            .with_temperature(1.0)
+            .with_top_p(0.3);
+        for _ in 0..50 {
+            assert_eq!(s.sample(&logits, &p).unwrap(), 0);
+        }
+        // top_p=1.0 (disabled): the tail is reachable.
+        let off = SamplingParams::greedy().with_temperature(1.0);
+        let saw_tail = (0..500).any(|_| s.sample(&logits, &off).unwrap() >= 2);
+        assert!(saw_tail, "top_p disabled should allow tail tokens");
+    }
+
+    #[test]
+    fn temperature_shapes_the_distribution() {
+        let logits = [3.0, 2.0, 1.0, 0.0]; // clear argmax at id 0
+        let argmax_count = |temperature: f32| {
+            let mut s = Sampler::new(99);
+            let p = SamplingParams::greedy().with_temperature(temperature);
+            (0..500)
+                .filter(|_| s.sample(&logits, &p).unwrap() == 0)
+                .count()
+        };
+        let low = argmax_count(0.1); // very peaked → id 0 dominates
+        let high = argmax_count(5.0); // flat → id 0 much less dominant
+        assert!(low > 450, "low-temp argmax count too small: {low}/500");
+        assert!(
+            high < low,
+            "high temp ({high}) should be flatter than low ({low})"
+        );
+    }
+
+    #[test]
+    fn nan_temperature_is_greedy() {
+        // A NaN temperature must not silently fall through to uniform sampling.
+        let mut s = Sampler::new(0);
+        let logits = [0.1, 5.0, 2.0];
+        let p = SamplingParams::greedy().with_temperature(f32::NAN);
+        for _ in 0..20 {
+            assert_eq!(s.sample(&logits, &p).unwrap(), 1); // argmax
         }
     }
 
