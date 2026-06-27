@@ -164,6 +164,13 @@ dependencies = [
 [[package]]
 name = "crucible-engine"
 version = "0.0.0"
+dependencies = [
+ "crucible-gguf",
+ "crucible-model",
+ "crucible-sampler",
+ "crucible-tokenizer",
+ "thiserror",
+]
 
 [[package]]
 name = "crucible-gguf"
