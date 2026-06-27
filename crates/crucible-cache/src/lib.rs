@@ -226,4 +226,77 @@ mod tests {
         assert_eq!(c.tenant_range(b.id()).unwrap(), 3..6);
         assert!(!c.remove_tenant(&a)); // already gone
     }
+
+    #[test]
+    fn removed_tenant_range_is_not_reclaimed_after_writes() {
+        // §2.4 disjoint-range property after a *real* (written-to, then removed) tenant: the
+        // physical range stays reserved, so a removed tenant's frames are never re-handed out.
+        let mut c = PagedKvCache::new(CacheConfig::new(2, 3)).unwrap();
+        let a = tenant(1);
+        c.add_tenant(&a).unwrap(); // range 0..3
+        let pa = c.alloc(&a, 0).unwrap();
+        c.write_position(&a, 0, 0, &[7.0, 8.0]).unwrap();
+        assert!(c.remove_tenant(&a));
+        assert_eq!(c.owner_of(pa), None);
+        // A new tenant gets a FRESH range above a's old one, which can never name pa.
+        let b = tenant(2);
+        c.add_tenant(&b).unwrap();
+        assert_eq!(c.tenant_range(b.id()).unwrap(), 3..6);
+        assert!(!c.tenant_range(b.id()).unwrap().contains(&pa));
+    }
+
+    #[test]
+    fn seal_rejects_tampered_storage() {
+        // The tamper-evidence seal must FIRE: corrupting a page's bytes (without re-tagging)
+        // makes the recomputed tag mismatch the stored tag on read. Kills a "disable verify"
+        // mutant, which the public-API tests cannot.
+        let mut c = PagedKvCache::new(CacheConfig::new(2, 4)).unwrap();
+        let t = tenant(1);
+        c.add_tenant(&t).unwrap();
+        let p = c.alloc(&t, 0).unwrap();
+        c.write_position(&t, 0, 0, &[1.0, 2.0]).unwrap();
+        c.test_scribble_page(p, 9.0); // tamper with storage, leave the tag stale
+        let mut out = [0.0; 2];
+        assert!(matches!(
+            c.read_position(&t, 0, 0, &mut out),
+            Err(CacheError::TagMismatch)
+        ));
+    }
+
+    #[test]
+    fn seal_rejects_missing_tag() {
+        let mut c = PagedKvCache::new(CacheConfig::new(2, 4)).unwrap();
+        let t = tenant(1);
+        c.add_tenant(&t).unwrap();
+        let p = c.alloc(&t, 0).unwrap();
+        c.test_drop_tag(t.id(), p);
+        let mut out = [0.0; 2];
+        assert!(matches!(
+            c.read_position(&t, 0, 0, &mut out),
+            Err(CacheError::TagMismatch)
+        ));
+    }
+
+    #[test]
+    fn wall_rejects_out_of_range_mapping() {
+        // The wall's release-mode behavior (not just a debug assertion): a page-table entry
+        // pointing outside the tenant's range is rejected with AccessDenied on every access.
+        // Kills a "remove the range guard" mutant.
+        let mut c = PagedKvCache::new(CacheConfig::new(2, 3)).unwrap();
+        let (a, b) = (tenant(1), tenant(2));
+        c.add_tenant(&a).unwrap(); // range 0..3
+        c.add_tenant(&b).unwrap(); // range 3..6
+                                   // Corrupt a's page table to point logical 0 at one of b's frames (physical 3).
+        c.test_inject_mapping(a.id(), 0, 3);
+        let mut out = [0.0; 2];
+        assert!(matches!(
+            c.read_position(&a, 0, 0, &mut out),
+            Err(CacheError::AccessDenied)
+        ));
+        assert!(matches!(
+            c.write_position(&a, 0, 0, &[1.0, 2.0]),
+            Err(CacheError::AccessDenied)
+        ));
+        assert!(matches!(c.free(&a, 0), Err(CacheError::AccessDenied)));
+    }
 }

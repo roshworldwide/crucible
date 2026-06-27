@@ -100,4 +100,11 @@ impl Tenant {
         );
         expected.ct_eq(tag.as_bytes()).into()
     }
+
+    /// Test-only access to the secret key bytes, so tests can assert per-tenant key
+    /// distinctness (the forgery-resistance premise of the seal).
+    #[cfg(test)]
+    pub(crate) fn key_bytes(&self) -> &[u8; 32] {
+        self.key.as_bytes()
+    }
 }

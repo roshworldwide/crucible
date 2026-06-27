@@ -387,3 +387,33 @@ impl PagedKvCache {
         Ok(physical)
     }
 }
+
+/// White-box hooks that simulate corruption from *inside* the cache, so the unit tests can
+/// drive the wall's `AccessDenied` and the seal's `TagMismatch` *reject* branches — which are
+/// otherwise unreachable through the public API. Compiled only for this crate's own tests.
+#[cfg(test)]
+impl PagedKvCache {
+    /// Overwrites the first float of physical page `physical` **without** updating its tag,
+    /// simulating storage tampering so the next read trips the seal.
+    pub(crate) fn test_scribble_page(&mut self, physical: usize, value: f32) {
+        let base = physical.saturating_mul(self.floats_per_page);
+        if let Some(slot) = self.storage.get_mut(base) {
+            *slot = value;
+        }
+    }
+
+    /// Drops the stored tag for a physical page, exercising the seal's absent-tag branch.
+    pub(crate) fn test_drop_tag(&mut self, id: TenantId, physical: usize) {
+        if let Some(tp) = self.tenants.get_mut(&id) {
+            tp.tags.remove(&physical);
+        }
+    }
+
+    /// Injects an out-of-range physical page into a tenant's page table, simulating a
+    /// corrupted mapping, to exercise the wall's release-mode `AccessDenied` path.
+    pub(crate) fn test_inject_mapping(&mut self, id: TenantId, logical: u64, physical: usize) {
+        if let Some(tp) = self.tenants.get_mut(&id) {
+            tp.page_table.insert(logical, physical);
+        }
+    }
+}

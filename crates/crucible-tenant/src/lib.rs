@@ -68,6 +68,21 @@ mod tests {
     }
 
     #[test]
+    fn register_mints_distinct_keys() {
+        use std::collections::HashSet;
+        let mut reg = TenantRegistry::new(SEED_A);
+        let tenants: Vec<Tenant> = (0..32).map(|_| reg.register()).collect();
+        // Every secret tag key is distinct (a fixed/constant-key mutant fails here) — the
+        // forgery-resistance premise of the seal does not rest on identity difference alone.
+        let keys: HashSet<[u8; 32]> = tenants.iter().map(|t| *t.key_bytes()).collect();
+        assert_eq!(keys.len(), tenants.len());
+        // The key is independent of the identity (an id-as-key mutant fails here).
+        for t in &tenants {
+            assert_ne!(t.key_bytes(), t.id().as_bytes());
+        }
+    }
+
+    #[test]
     fn remove_reports_presence() {
         let mut reg = TenantRegistry::new(SEED_A);
         let id = reg.register().id();
