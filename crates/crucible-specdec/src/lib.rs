@@ -415,6 +415,101 @@ mod tests {
         ));
     }
 
+    /// Losslessness at the **bonus** position: on full acceptance the bonus token must be
+    /// distributed as `p_{K+1}`. Mirrors the first-token test at the fast-path output.
+    #[test]
+    fn bonus_token_is_distributed_as_the_main_model() {
+        const N: u32 = 200_000;
+        const V: usize = 4;
+        let d = [0.25f32; 4]; // positions 0..2: q == p ⇒ every draft accepted
+        let p_bonus = [0.5f32, 0.3, 0.15, 0.05];
+        let draft_dists: [&[f32]; 3] = [&d, &d, &d];
+        let main_dists: [&[f32]; 4] = [&d, &d, &d, &p_bonus];
+
+        let mut counts = [0u32; V];
+        for seed in 0..N {
+            let mut rng = SplitMix64::new(u64::from(seed));
+            let tokens = [
+                sample_categorical(&d, &mut rng),
+                sample_categorical(&d, &mut rng),
+                sample_categorical(&d, &mut rng),
+            ];
+            let out = speculative_step(&tokens, &draft_dists, &main_dists, &mut rng).unwrap();
+            assert_eq!(out.len(), 4, "full acceptance ⇒ K drafts + bonus");
+            counts[out[3] as usize] += 1;
+        }
+        let mut tv = 0.0f32;
+        for t in 0..V {
+            tv += (counts[t] as f32 / N as f32 - p_bonus[t]).abs();
+        }
+        tv *= 0.5;
+        assert!(tv < 0.01, "bonus TV = {tv}; counts = {counts:?}");
+    }
+
+    /// Losslessness at a position **> 0**: forcing position 0 to always accept (`p_1 == q_1`),
+    /// the second output token must be distributed as `p_2`. Catches a wrong-index / wrong-p
+    /// mutation inside the accept/residual loop that the position-0 test cannot see.
+    #[test]
+    fn second_output_token_is_distributed_as_the_main_model() {
+        const N: u32 = 200_000;
+        const V: usize = 4;
+        let uni = [0.25f32; 4];
+        let p2 = [0.5f32, 0.3, 0.15, 0.05];
+        let q2 = [0.1f32, 0.2, 0.3, 0.4]; // deliberately different from p2
+        let draft_dists: [&[f32]; 3] = [&uni, &q2, &uni];
+        let main_dists: [&[f32]; 4] = [&uni, &p2, &uni, &uni];
+
+        let mut counts = [0u32; V];
+        for seed in 0..N {
+            let mut rng = SplitMix64::new(u64::from(seed));
+            let tokens = [
+                sample_categorical(&uni, &mut rng), // x_1 ~ q_1
+                sample_categorical(&q2, &mut rng),  // x_2 ~ q_2
+                sample_categorical(&uni, &mut rng), // x_3 ~ q_3
+            ];
+            let out = speculative_step(&tokens, &draft_dists, &main_dists, &mut rng).unwrap();
+            // p_1 == q_1 ⇒ position 0 always accepts ⇒ out[1] always exists.
+            counts[out[1] as usize] += 1;
+        }
+        let mut tv = 0.0f32;
+        for t in 0..V {
+            tv += (counts[t] as f32 / N as f32 - p2[t]).abs();
+        }
+        tv *= 0.5;
+        assert!(tv < 0.01, "position-1 TV = {tv}; counts = {counts:?}");
+    }
+
+    #[test]
+    fn zero_probability_draft_token_is_accepted() {
+        // q(token 0) == 0 (impossible for a real draft, but a valid distribution): the guard
+        // treats it as the q→0⁺ accept limit, so token 0 is accepted with no division by zero.
+        let q = [0.0f32, 0.5, 0.5];
+        let p = [0.3f32, 0.3, 0.4];
+        let draft: [&[f32]; 1] = [&q];
+        let main: [&[f32]; 2] = [&p, &p];
+        for seed in 0..50u64 {
+            let mut rng = SplitMix64::new(seed);
+            let out = speculative_step(&[0], &draft, &main, &mut rng).unwrap();
+            assert_eq!(out.len(), 2); // accepted token 0 + bonus
+            assert_eq!(out[0], 0);
+        }
+    }
+
+    #[test]
+    fn residual_samples_only_positive_residual_tokens() {
+        let mut rng = SplitMix64::new(7);
+        // residual = max(0, p − q) = max(0, [0.6, −0.6]) = [0.6, 0] ⇒ always token 0.
+        let p = [0.8f32, 0.2];
+        let q = [0.2f32, 0.8];
+        for _ in 0..100 {
+            assert_eq!(sample_residual(&p, &q, &mut rng), 0);
+        }
+        // Z == 0 fallback (q == p): samples from p, always a valid token.
+        for _ in 0..100 {
+            assert!((sample_residual(&p, &p, &mut rng) as usize) < 2);
+        }
+    }
+
     /// Builds a valid normalized distribution of length `v` from `g`.
     fn make_dist(g: &mut SplitMix64, v: usize) -> Vec<f32> {
         let mut d: Vec<f32> = (0..v).map(|_| g.next_f32() + 0.01).collect();
