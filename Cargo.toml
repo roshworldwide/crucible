@@ -45,6 +45,13 @@ aes = "0.8"
 rand_chacha = "0.9"
 rand_core = "0.9"
 subtle = "2.6"
+# Serialization + structured logging. Shared by the API layer (crucible-net) and config.
+# These are NOT networking symbols, so they may live in the root manifest; the actual
+# networking crates (axum/tokio/tower) are declared ONLY in crucible-net's manifest (§2.2),
+# since `cargo xtask lint-no-outbound` scans this file too.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
 proptest = "1.11"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 libc = "0.2"
