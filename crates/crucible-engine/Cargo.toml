@@ -11,6 +11,8 @@ crucible-gguf = { path = "../crucible-gguf" }
 crucible-model = { path = "../crucible-model" }
 crucible-tokenizer = { path = "../crucible-tokenizer" }
 crucible-sampler = { path = "../crucible-sampler" }
+crucible-scheduler = { path = "../crucible-scheduler" }
+crucible-tenant = { path = "../crucible-tenant" }
 thiserror = { workspace = true }
 
 [lints]

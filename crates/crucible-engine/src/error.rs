@@ -22,6 +22,14 @@ pub enum EngineError {
     #[error("sampler: {0}")]
     Sampler(#[from] crucible_sampler::SamplerError),
 
+    /// An error from the scheduler (multi-tenant engine).
+    #[error("scheduler: {0}")]
+    Scheduler(#[from] crucible_scheduler::SchedulerError),
+
+    /// No request with this id exists in the multi-tenant engine.
+    #[error("unknown request {0}")]
+    UnknownRequest(crucible_scheduler::RequestId),
+
     /// The prompt produced no tokens to generate from (empty prompt with `add_bos = false`).
     #[error("empty prompt: nothing to generate from")]
     EmptyPrompt,

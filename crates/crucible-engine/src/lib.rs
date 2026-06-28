@@ -3,19 +3,25 @@
 //! `Engine::load(gguf)` builds a [`crucible_model::Model`] and a
 //! [`crucible_tokenizer::Tokenizer`] from one GGUF file; `generate(prompt, params)`
 //! tokenizes, prefills, then autoregressively decodes (sampling each next token and
-//! feeding it back) until EOS, the token budget, or the context length. Single-sequence —
-//! the paged/per-tenant cache, scheduler, and tenant registry are later milestones. See
-//! `CLAUDE.md`. No `unsafe`.
+//! feeding it back) until EOS, the token budget, or the context length.
 //!
-//! **Status:** Milestone 6 — single-sequence `generate` / `generate_stream`.
+//! [`MultiTenantEngine`] (M11) wraps this with the M8 scheduler and per-request private caches
+//! to serve many tenants' requests concurrently, fairly, and with provable output
+//! non-interference (CLAUDE.md §2.4) — see its module docs. No `unsafe`.
+//!
+//! **Status:** Milestone 11 — multi-tenant, scheduler-driven engine over the M6 generate loop.
 
 mod error;
+mod multi;
 mod params;
 
 pub use error::{EngineError, Result};
+pub use multi::{MultiTenantEngine, StepOutcome};
 pub use params::{GenerateParams, Generation};
 // Re-exported for convenience so callers need only depend on the engine.
 pub use crucible_sampler::SamplingParams;
+pub use crucible_scheduler::{Priority, RequestId, SchedulerConfig};
+pub use crucible_tenant::{Tenant, TenantId, TenantRegistry};
 
 use crucible_gguf::GgufFile;
 use crucible_model::Model;
@@ -367,8 +373,20 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::test_support::toy_engine_gguf;
-    use super::{Engine, EngineError, GenerateParams, SamplingParams};
+    use super::{
+        Engine, EngineError, GenerateParams, MultiTenantEngine, Priority, SamplingParams,
+        SchedulerConfig, StepOutcome, TenantRegistry,
+    };
     use crucible_gguf::GgufFile;
+
+    /// Stochastic params (temperature 1.0) so each request's private sampler state matters —
+    /// the non-interference tests would be trivially satisfied by greedy decoding.
+    fn stochastic(seed: u64, max_tokens: usize) -> GenerateParams {
+        GenerateParams::default()
+            .with_max_tokens(max_tokens)
+            .with_seed(seed)
+            .with_sampling(SamplingParams::greedy().with_temperature(1.0))
+    }
 
     /// `eos = 99` is not a real token id (vocab is 8), so generation never stops on EOS.
     fn engine(eos: u32) -> Engine {
@@ -505,5 +523,132 @@ mod tests {
     #[test]
     fn crate_name_matches_package() {
         assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
+    }
+
+    // --- M11: multi-tenant, scheduler-driven engine ---
+
+    /// THE headline: interleaving requests from two tenants through the scheduler never perturbs
+    /// any request's output — each matches the result of running it ALONE (output non-interference,
+    /// §2.4). Stochastic sampling makes the per-request private sampler/cache load-bearing.
+    #[test]
+    fn interleaved_requests_match_single_tenant_baselines() {
+        let base = engine(99);
+        let pa = stochastic(7, 6);
+        let pb = stochastic(13, 5);
+        let base_a = base.generate("the cat", &pa).unwrap();
+        let base_b = base.generate("cat sat", &pb).unwrap();
+        assert_ne!(
+            base_a.tokens, base_b.tokens,
+            "baselines must differ (non-vacuous)"
+        );
+
+        let mut reg = TenantRegistry::new([3u8; 32]);
+        let (ta, tb) = (reg.register(), reg.register());
+        let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(4)).unwrap();
+        let a1 = mte.submit(&ta, "the cat", &pa, Priority::Normal).unwrap();
+        let b1 = mte.submit(&tb, "cat sat", &pb, Priority::High).unwrap();
+        // A second tenant-A request, identical to a1: a private cache ⇒ it must match a1 exactly.
+        let a2 = mte.submit(&ta, "the cat", &pa, Priority::Low).unwrap();
+        mte.run_to_completion().unwrap();
+
+        let oa1 = mte.take_result(a1).unwrap();
+        let ob1 = mte.take_result(b1).unwrap();
+        let oa2 = mte.take_result(a2).unwrap();
+        assert_eq!(
+            oa1.tokens, base_a.tokens,
+            "tenant A perturbed by interleaving"
+        );
+        assert_eq!(oa1.text, base_a.text);
+        assert_eq!(
+            ob1.tokens, base_b.tokens,
+            "tenant B perturbed by interleaving"
+        );
+        assert_eq!(
+            oa2.tokens, base_a.tokens,
+            "identical requests must match (private caches)"
+        );
+    }
+
+    #[test]
+    fn generate_blocking_matches_engine_generate() {
+        let base = engine(99);
+        let p = stochastic(42, 6);
+        let baseline = base.generate("the cat", &p).unwrap();
+
+        let mut reg = TenantRegistry::new([1u8; 32]);
+        let t = reg.register();
+        let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(2)).unwrap();
+        let out = mte.generate_blocking(&t, "the cat", &p).unwrap();
+        assert_eq!(out.tokens, baseline.tokens);
+        assert_eq!(out.text, baseline.text);
+        assert_eq!(out.prompt_tokens, baseline.prompt_tokens);
+        assert_eq!(out.stopped_on_eos, baseline.stopped_on_eos);
+    }
+
+    #[test]
+    fn multi_tenant_run_is_deterministic() {
+        let run = || {
+            let mut reg = TenantRegistry::new([5u8; 32]);
+            let (ta, tb) = (reg.register(), reg.register());
+            let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(3)).unwrap();
+            let a = mte
+                .submit(&ta, "the cat", &stochastic(7, 6), Priority::Normal)
+                .unwrap();
+            let b = mte
+                .submit(&tb, "cat sat", &stochastic(7, 6), Priority::High)
+                .unwrap();
+            mte.run_to_completion().unwrap();
+            (
+                mte.take_result(a).unwrap().tokens,
+                mte.take_result(b).unwrap().tokens,
+            )
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn respects_per_request_max_tokens() {
+        let mut reg = TenantRegistry::new([6u8; 32]);
+        let t = reg.register();
+        let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(2)).unwrap();
+        let out = mte
+            .generate_blocking(&t, "the", &GenerateParams::default().with_max_tokens(3))
+            .unwrap();
+        assert_eq!(out.tokens.len(), 3);
+    }
+
+    #[test]
+    fn cancel_removes_a_request_and_idles() {
+        let mut reg = TenantRegistry::new([2u8; 32]);
+        let t = reg.register();
+        let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(2)).unwrap();
+        let id = mte
+            .submit(
+                &t,
+                "the cat",
+                &GenerateParams::default().with_max_tokens(100),
+                Priority::Normal,
+            )
+            .unwrap();
+        mte.step().unwrap(); // run one round
+        mte.cancel(id).unwrap();
+        assert!(mte.take_result(id).is_none()); // slot gone
+        assert!(matches!(
+            mte.cancel(id),
+            Err(EngineError::UnknownRequest(_))
+        ));
+        assert_eq!(mte.step().unwrap(), StepOutcome::Idle); // nothing runnable
+    }
+
+    #[test]
+    fn submit_rejects_overlong_prompt() {
+        let mut reg = TenantRegistry::new([4u8; 32]);
+        let t = reg.register();
+        let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(2)).unwrap();
+        let long = "cat ".repeat(40); // far more than the toy's context length (32)
+        assert!(matches!(
+            mte.submit(&t, &long, &GenerateParams::default(), Priority::Normal),
+            Err(EngineError::ContextExceeded { .. })
+        ));
     }
 }

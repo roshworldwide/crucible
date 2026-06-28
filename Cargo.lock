@@ -267,6 +267,8 @@ dependencies = [
  "crucible-gguf",
  "crucible-model",
  "crucible-sampler",
+ "crucible-scheduler",
+ "crucible-tenant",
  "crucible-tokenizer",
  "thiserror",
 ]
