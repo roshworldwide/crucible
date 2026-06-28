@@ -52,12 +52,14 @@ async fn serve_async<H: InferenceHandler>(
     addr: std::net::SocketAddr,
     handler: Arc<H>,
 ) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|source| NetError::Bind {
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|source| {
+        // A failed inbound bind (port in use, permission denied) is security-relevant — audit it.
+        tracing::warn!(target: AUDIT_TARGET, event = "bind_failed", %addr, error = %source, "inbound bind failed");
+        NetError::Bind {
             addr: addr.to_string(),
             source,
-        })?;
+        }
+    })?;
     tracing::info!(target: AUDIT_TARGET, event = "bind", %addr, "inbound listener bound");
 
     let result = axum::serve(listener, app(handler))

@@ -122,9 +122,63 @@ mod tests {
         builder.body(Body::from(body.to_owned())).unwrap()
     }
 
+    /// Drives one request and returns its status plus the single captured audit event.
+    async fn call_capturing(
+        handler: MockHandler,
+        request: Request<Body>,
+    ) -> (StatusCode, BTreeMap<String, String>) {
+        install_audit_capture();
+        AUDIT_EVENTS.with(|e| e.borrow_mut().clear());
+        let (status, _) = call(handler, request).await;
+        let mut events = AUDIT_EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        assert_eq!(events.len(), 1, "exactly one audit event per request");
+        (status, events.pop().unwrap())
+    }
+
     #[test]
     fn crate_name_matches_package() {
         assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
+    }
+
+    #[test]
+    fn serve_blocking_rejects_invalid_address() {
+        // A bad bind string fails before any runtime/socket work — a pure, socket-free branch.
+        assert!(matches!(
+            serve_blocking("not-an-addr", MockHandler::new()),
+            Err(NetError::InvalidAddr { .. })
+        ));
+    }
+
+    #[test]
+    fn crate_source_has_no_outbound_symbols() {
+        // `lint-no-outbound` EXCLUDES this crate (it is the trusted one), so guard our own
+        // source here. Needles are split so this test's own list does not self-trip the scan.
+        let needles = [
+            ["TcpStream::", "connect"].concat(),
+            [".con", "nect("].concat(),
+            ["lookup_", "host"].concat(),
+            ["to_socket_", "addrs"].concat(),
+            ["req", "west"].concat(),
+            ["hyper::", "client"].concat(),
+        ];
+        let sources = [
+            include_str!("lib.rs"),
+            include_str!("server.rs"),
+            include_str!("audit.rs"),
+            include_str!("handler.rs"),
+            include_str!("error.rs"),
+        ];
+        for src in sources {
+            for line in src.lines() {
+                let code = line.split("//").next().unwrap_or(line); // strip line comments
+                for needle in &needles {
+                    assert!(
+                        !code.contains(needle.as_str()),
+                        "outbound symbol {needle:?} found in crucible-net source: {line}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -142,12 +196,14 @@ mod tests {
             healthy: false,
             ..MockHandler::new()
         };
-        let (status, _) = call(
+        let (status, body) = call(
             unhealthy,
             Request::get("/health").body(Body::empty()).unwrap(),
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["status"], "unavailable");
     }
 
     #[tokio::test]
@@ -223,6 +279,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn non_utf8_tenant_is_401_and_audited_as_dash() {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/generate")
+            .header("content-type", "application/json")
+            .header(
+                TENANT_HEADER,
+                axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+            )
+            .body(Body::from(r#"{"prompt":"hi"}"#.to_owned()))
+            .unwrap();
+        let (status, e) = call_capturing(MockHandler::new(), request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // The corrupted bytes are NOT accepted as a credential nor leaked into the audit log.
+        assert_eq!(e.get("tenant").map(String::as_str), Some("-"));
+    }
+
+    #[tokio::test]
     async fn bind_only_inbound_works_without_connect() {
         // Proves inbound binding works; NO client ever connects. The only socket a test touches.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -291,25 +365,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn audit_log_records_every_request() {
-        install_audit_capture();
-        AUDIT_EVENTS.with(|e| e.borrow_mut().clear());
-
-        let (status, _) = call(
+    async fn audit_records_successful_request() {
+        let (status, e) = call_capturing(
             MockHandler::new(),
             post_generate(Some("tenant-xyz"), r#"{"prompt":"hi"}"#),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-
-        let events = AUDIT_EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
-        assert_eq!(events.len(), 1, "exactly one audit event per request");
-        let e = &events[0];
         assert_eq!(e.get("event").map(String::as_str), Some("request"));
         assert_eq!(e.get("path").map(String::as_str), Some("/v1/generate"));
         assert_eq!(e.get("tenant").map(String::as_str), Some("tenant-xyz"));
         assert_eq!(e.get("status").map(String::as_str), Some("200"));
         assert!(e.contains_key("method"), "audit records the method");
         assert!(e.contains_key("latency_ms"), "audit records the latency");
+    }
+
+    #[tokio::test]
+    async fn audit_records_401_with_dash_tenant() {
+        // The unauthenticated path is still audited, with the tenant fallback "-".
+        let (status, e) = call_capturing(
+            MockHandler::new(),
+            post_generate(None, r#"{"prompt":"hi"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(e.get("status").map(String::as_str), Some("401"));
+        assert_eq!(e.get("tenant").map(String::as_str), Some("-"));
+    }
+
+    #[tokio::test]
+    async fn audit_records_handler_500() {
+        let (status, e) = call_capturing(
+            MockHandler::failing(HandlerError::Internal("boom".into())),
+            post_generate(Some("t"), r#"{"prompt":"x"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(e.get("status").map(String::as_str), Some("500"));
+    }
+
+    #[tokio::test]
+    async fn audit_records_unmatched_route_404() {
+        // The fallback path an attacker probes is audited because the layer wraps the router.
+        let (status, e) = call_capturing(
+            MockHandler::new(),
+            Request::get("/v1/nonsense").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(e.get("status").map(String::as_str), Some("404"));
+        assert_eq!(e.get("path").map(String::as_str), Some("/v1/nonsense"));
+    }
+
+    #[tokio::test]
+    async fn audit_records_wrong_method_405() {
+        let (status, e) = call_capturing(
+            MockHandler::new(),
+            Request::get("/v1/generate").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(e.get("status").map(String::as_str), Some("405"));
     }
 }

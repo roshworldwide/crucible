@@ -13,7 +13,9 @@ pub const AUDIT_TARGET: &str = "crucible_net::audit";
 pub const TENANT_HEADER: &str = "x-crucible-tenant";
 
 /// axum middleware that audit-logs every request: method, path, tenant, status, and latency.
-/// This is the only place inbound I/O is observed, so it records *all* of it (§2.2).
+/// It wraps the whole router, so it records **every well-formed, routed HTTP request** —
+/// including the 401/400/500 and 404/405 fallback paths (§2.2). Connection-level and
+/// malformed-frame events (handled by hyper below the router) are outside M9's audit scope.
 pub(crate) async fn audit_middleware(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();

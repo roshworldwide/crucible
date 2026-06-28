@@ -138,6 +138,24 @@ const FORBIDDEN_DEPS: &[&str] = &[
     "aws-lc-sys",
     "libsodium-sys",
     "sodiumoxide",
+    // TLS transport stacks & HTTP clients — never wanted. The engine is air-gapped and serves
+    // inbound plaintext only; TLS enables outbound encrypted transport and on some platforms
+    // pulls a backend the crypto rows above would miss (e.g. macOS Security.framework). NOTE:
+    // `tonic`/`h2` are deliberately omitted — a future *inbound* gRPC/HTTP2 server may use them
+    // inside `crucible-net`; they are already blocked everywhere else as networking *symbols*.
+    "rustls",
+    "tokio-rustls",
+    "hyper-rustls",
+    "rustls-pemfile",
+    "rustls-native-certs",
+    "webpki",
+    "webpki-roots",
+    "native-tls",
+    "tokio-native-tls",
+    "hyper-tls",
+    "schannel",
+    "security-framework-sys",
+    "reqwest", // HTTP client — this is a server; never a client
 ];
 
 /// Crates permitted to opt into `unsafe` (CLAUDE.md §2.3 / §4 "may use unsafe").
