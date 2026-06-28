@@ -336,6 +336,11 @@ version = "0.0.0"
 [[package]]
 name = "crucible-specdec"
 version = "0.0.0"
+dependencies = [
+ "crucible-sampler",
+ "proptest",
+ "thiserror",
+]
 
 [[package]]
 name = "crucible-tenant"
