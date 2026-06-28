@@ -156,7 +156,20 @@ impl Engine {
     }
 }
 
-#[cfg(test)]
+/// Test-only GGUF fixtures, exposed for downstream crates' tests via the `test-fixtures`
+/// feature (e.g. `crucible-server`'s end-to-end test). Never part of a shipped build.
+#[cfg(feature = "test-fixtures")]
+pub mod fixtures {
+    /// Builds a combined toy GGUF — a 1-layer Llama (d=4) plus an 8-token SPM vocab in one
+    /// file — for end-to-end tests. `eos` parameterizes the EOS id; `add_space_prefix` sets the
+    /// tokenizer's leading-space behavior.
+    #[must_use]
+    pub fn toy_engine_gguf(eos: u32, add_space_prefix: bool) -> Vec<u8> {
+        crate::test_support::toy_engine_gguf(eos, add_space_prefix)
+    }
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
 mod test_support {
     //! A combined toy-GGUF builder (model tensors + tokenizer vocab in one file).
 

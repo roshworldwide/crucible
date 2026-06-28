@@ -15,5 +15,11 @@ crucible-scheduler = { path = "../crucible-scheduler" }
 crucible-tenant = { path = "../crucible-tenant" }
 thiserror = { workspace = true }
 
+[features]
+# Exposes the combined toy-GGUF builder (`fixtures::toy_engine_gguf`) for downstream crates'
+# tests (e.g. crucible-server's e2e). Dev-only — enabled via a [dev-dependencies] feature, so
+# the fixture never reaches a shipped build. A pure byte-builder: no net/unsafe/forbidden deps.
+test-fixtures = []
+
 [lints]
 workspace = true
