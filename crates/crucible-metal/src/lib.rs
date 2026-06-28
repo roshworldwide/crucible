@@ -12,22 +12,26 @@
 //! **Status:** Milestone 13 — an optional Metal `matmul_bt` GPU kernel (feature `metal`); the
 //! default build is empty-but-valid (CPU SIMD in `crucible-core` is the fallback).
 
-#[cfg(feature = "metal")]
+// The GPU path needs both the `metal` feature AND a macOS target — the `metal` crate links
+// Metal.framework (Apple-only), and its deps are macOS-target-scoped (see Cargo.toml). On any
+// other target (e.g. a Linux `--all-features` CI build) these modules compile to nothing.
+#[cfg(all(feature = "metal", target_os = "macos"))]
 mod error;
-#[cfg(feature = "metal")]
+#[cfg(all(feature = "metal", target_os = "macos"))]
 mod matmul;
 
-#[cfg(feature = "metal")]
+#[cfg(all(feature = "metal", target_os = "macos"))]
 pub use error::MetalError;
-#[cfg(feature = "metal")]
+#[cfg(all(feature = "metal", target_os = "macos"))]
 pub use matmul::MetalContext;
 
 /// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-metal";
 
-/// Whether the `metal` feature was compiled in. The engine uses this to decide
-/// between the GPU path and the CPU SIMD fallback in crucible-core.
-pub const METAL_ENABLED: bool = cfg!(feature = "metal");
+/// Whether the GPU path is actually compiled in — the `metal` feature **and** a macOS target.
+/// The engine uses this to decide between the GPU path and the CPU SIMD fallback in crucible-core
+/// (it is `false` on a Linux `--features metal` build, where the kernel does not exist).
+pub const METAL_ENABLED: bool = cfg!(all(feature = "metal", target_os = "macos"));
 
 #[cfg(test)]
 mod tests {

@@ -40,3 +40,22 @@ jobs:
 
       - name: Constitution lints — zero-outbound §2.2, forbidden-deps §2.1, unsafe-allow §2.3 (CLAUDE.md §7.4)
         run: cargo xtask lint-all
+
+  # The Metal GPU kernel (crucible-metal, feature `metal`) is macOS-only — the ubuntu `gate` job
+  # never builds it (`--all-features` skips the macOS-scoped deps on Linux). This lane compiles,
+  # clippy-checks, and runs the kernel's tests on Apple Silicon so the §7 Definition-of-Done
+  # actually covers it. The pure-CPU shape-validation unit tests always run; the GPU parity test
+  # runs if the runner exposes a Metal device and SKIPs cleanly (not fails) if it is headless.
+  metal-gate-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - name: Clippy the Metal path — warnings are errors (CLAUDE.md §7.2)
+        run: cargo clippy -p crucible-metal --all-targets --features metal -- -D warnings
+
+      - name: Build + test the Metal GPU kernel (CLAUDE.md §5, §7.1; parity SKIPs if headless)
+        run: cargo test -p crucible-metal --features metal -- --nocapture
