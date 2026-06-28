@@ -9,7 +9,18 @@
 //! air-gapped LLM runtime. See `CLAUDE.md` for the constitution and
 //! `ARCHITECTURE.md` for component responsibilities and the `unsafe` inventory.
 //!
-//! **Status:** Milestone 0 scaffold — module layout only, no functionality yet.
+//! **Status:** Milestone 13 — an optional Metal `matmul_bt` GPU kernel (feature `metal`); the
+//! default build is empty-but-valid (CPU SIMD in `crucible-core` is the fallback).
+
+#[cfg(feature = "metal")]
+mod error;
+#[cfg(feature = "metal")]
+mod matmul;
+
+#[cfg(feature = "metal")]
+pub use error::MetalError;
+#[cfg(feature = "metal")]
+pub use matmul::MetalContext;
 
 /// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-metal";

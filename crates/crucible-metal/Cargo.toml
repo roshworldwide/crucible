@@ -7,9 +7,21 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# Off by default. When enabled, this crate links Metal via FFI; the engine falls
-# back to the CPU SIMD kernels in crucible-core when the feature is absent.
-metal = []
+# Off by default. When enabled, this crate links Metal via FFI and compiles the GPU kernel
+# path; absent, the crate is empty-but-valid and the engine uses crucible-core's CPU SIMD.
+metal = ["dep:metal", "dep:thiserror"]
+
+[dependencies]
+# §2.1: optional + feature-gated, so the DEFAULT build resolves/compiles neither. The `metal`
+# crate's tree (objc/block/foreign-types/core-graphics-types/bitflags/log/paste/malloc_buf) is
+# FORBIDDEN_DEPS-clean (no libloading/ring/openssl/BLAS/TLS) — enforced by `cargo xtask
+# lint-deps` scanning Cargo.lock. It links Metal.framework directly (no dlopen/libloading).
+metal = { version = "0.27", optional = true }
+thiserror = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Parity oracle only — the kernel never calls core, so this is a dev-dep, not a runtime edge.
+crucible-core = { path = "../crucible-core" }
 
 [lints]
 workspace = true
