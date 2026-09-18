@@ -1,9 +1,3 @@
-//! Crucible server binary: parses the CLI, loads the TOML config, and runs the daemon.
-//!
-//! Argument/config/model-load failures exit with a clear message — CLAUDE.md §2.6 permits
-//! panic/exit in `main` (the no-`unwrap`/`panic` rule applies to library code). See the
-//! `crucible_server` library crate for the wiring.
-
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: crucible-server --config <path>\n\
@@ -37,19 +31,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// The parsed command line.
 #[derive(Debug, PartialEq, Eq)]
 enum Cli {
-    /// Run the daemon with the given config file.
     Run { config_path: String },
-    /// Show usage.
     Help,
-    /// Show the version.
     Version,
 }
 
-/// Hand-rolled argument parsing — keeps `clap` (and its dependency tree) out of the air-gapped
-/// binary (§2.1). Returns the parsed intent or a human-readable error.
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
     let mut args = args;
     let mut config_path = None;
@@ -104,8 +92,8 @@ mod tests {
 
     #[test]
     fn errors_on_missing_or_unknown_args() {
-        assert!(parse_args(args(&[])).is_err()); // no --config
-        assert!(parse_args(args(&["--config"])).is_err()); // missing value
-        assert!(parse_args(args(&["--bogus"])).is_err()); // unknown flag
+        assert!(parse_args(args(&[])).is_err());
+        assert!(parse_args(args(&["--config"])).is_err());
+        assert!(parse_args(args(&["--bogus"])).is_err());
     }
 }

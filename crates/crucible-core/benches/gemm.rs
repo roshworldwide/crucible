@@ -1,20 +1,9 @@
-//! Criterion benchmarks for the `crucible-core` SIMD primitives.
-//!
-//! Run with `cargo bench -p crucible-core`. Reported throughput for `matmul_bt` is
-//! in FLOP/s (`2*m*k*n` per call); for `dot` it is elements/s. The `scalar` dot
-//! baseline is reimplemented here so the SIMD speedup is visible without exposing
-//! crate internals.
-
-// The `criterion_group!`/`criterion_main!` macros expand to undocumented `pub`
-// items; allow `missing_docs` for this bench harness (it is not public API).
 #![allow(missing_docs)]
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use crucible_core::{dot, matmul_bt};
 use std::hint::black_box;
 
-/// FMA-free scalar dot, mirroring `crucible_core`'s internal reference, for the
-/// speedup baseline.
 fn scalar_dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |acc, (x, y)| acc + x * y)
 }
@@ -36,7 +25,6 @@ fn bench_dot(c: &mut Criterion) {
 }
 
 fn bench_matmul_bt(c: &mut Criterion) {
-    // (m, k, n): single decode token, a small prefill batch, and an attention-ish tile.
     let shapes = [
         (1usize, 2048usize, 2048usize),
         (32, 2048, 2048),
@@ -55,8 +43,6 @@ fn bench_matmul_bt(c: &mut Criterion) {
             &(m, k, n),
             |bn, &(m, k, n)| {
                 bn.iter(|| {
-                    // Dimensions are valid by construction; discard the always-Ok result
-                    // (no unwrap/expect — denied in non-test code by §2.6).
                     let _ = matmul_bt(black_box(&a), black_box(&b), black_box(&mut out), m, k, n);
                 });
             },

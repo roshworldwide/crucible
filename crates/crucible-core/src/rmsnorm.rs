@@ -1,22 +1,5 @@
-//! Root-mean-square layer normalisation (CLAUDE.md §6):
-//! `out[i] = x[i] / sqrt(mean(x²) + eps) * gain[i]`.
-//!
-//! The sum of squares is accumulated in a fixed left-to-right order (deterministic).
-//! `eps` is supplied by the caller (model config — Llama/Mistral use `1e-5`/`1e-6`)
-//! and must be `> 0` so a zero-variance (e.g. all-zero) input yields a finite result.
-
 use crate::error::{CoreError, Result};
 
-/// RMSNorm into a separate output buffer.
-///
-/// `gain` (the learned weight `g`) must match `x` in length, as must `out`.
-///
-/// Edge cases: empty input → no-op; all-zero input with `eps > 0` → all-zero output
-/// (denominator `sqrt(eps)`, finite).
-///
-/// # Errors
-/// [`CoreError::DimMismatch`] if `x.len() != gain.len()`; [`CoreError::LengthMismatch`]
-/// if `out.len() != x.len()`.
 pub fn rmsnorm(x: &[f32], gain: &[f32], eps: f32, out: &mut [f32]) -> Result<()> {
     check_lengths(x, gain, out.len())?;
     if x.is_empty() {
@@ -29,10 +12,6 @@ pub fn rmsnorm(x: &[f32], gain: &[f32], eps: f32, out: &mut [f32]) -> Result<()>
     Ok(())
 }
 
-/// In-place RMSNorm: `x[i] = x[i] / sqrt(mean(x²) + eps) * gain[i]`.
-///
-/// # Errors
-/// [`CoreError::DimMismatch`] if `x.len() != gain.len()`.
 pub fn rmsnorm_in_place(x: &mut [f32], gain: &[f32], eps: f32) -> Result<()> {
     if x.len() != gain.len() {
         return Err(CoreError::DimMismatch {
@@ -51,7 +30,6 @@ pub fn rmsnorm_in_place(x: &mut [f32], gain: &[f32], eps: f32) -> Result<()> {
     Ok(())
 }
 
-/// `1 / sqrt(mean(x²) + eps)`, with a fixed-order sum of squares. `x` is non-empty.
 fn inv_rms(x: &[f32], eps: f32) -> f32 {
     let sum_sq = x.iter().map(|v| v * v).sum::<f32>();
     let mean = sum_sq / x.len() as f32;
@@ -86,7 +64,6 @@ mod tests {
 
     #[test]
     fn known_values() {
-        // x=[1,2,3,4], gain=1, eps=0: mean(x²)=7.5, scale=1/sqrt(7.5).
         let x = [1.0, 2.0, 3.0, 4.0];
         let gain = [1.0; 4];
         let mut out = [0.0; 4];
@@ -94,7 +71,6 @@ mod tests {
         let s = 1.0 / 7.5f32.sqrt();
         assert!(approx(out[0], s));
         assert!(approx(out[3], 4.0 * s));
-        // Output RMS is exactly 1 when eps=0.
         let ms = out.iter().map(|v| v * v).sum::<f32>() / 4.0;
         assert!(approx(ms.sqrt(), 1.0));
     }
@@ -152,8 +128,6 @@ mod proptests {
     }
 
     proptest! {
-        /// With `gain = 1` and tiny `eps`, the output has unit RMS (away from zero,
-        /// where `eps` would dominate).
         #[test]
         fn output_has_unit_rms(x in prop::collection::vec(-10.0f32..10.0, 1..64)) {
             prop_assume!(mean_sq(&x) > 1.0);
@@ -163,8 +137,6 @@ mod proptests {
             prop_assert!((mean_sq(&out).sqrt() - 1.0).abs() <= 1e-3);
         }
 
-        /// RMSNorm normalises magnitude: scaling the input by `k > 0` leaves the
-        /// (tiny-eps) output essentially unchanged.
         #[test]
         fn scale_invariant(
             x in prop::collection::vec(-10.0f32..10.0, 1..64),

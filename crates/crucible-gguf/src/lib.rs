@@ -1,16 +1,4 @@
-// Permitted `unsafe` for memory-mapped file access (CLAUDE.md §2.3, §4). The only
-// `unsafe` lives in `mmap.rs` (libc mmap/munmap), each block `// SAFETY:`-documented
-// and listed in ARCHITECTURE.md.
 #![allow(unsafe_code)]
-
-//! GGUF binary parser, mmap-based loader, and dequantization (Q4_K_M/Q8_0/FP16/FP32).
-//!
-//! Part of the Crucible inference engine. The parser operates on a `&[u8]`; the loader
-//! supplies that slice via a read-only `mmap` (unix) or `std::fs::read` (elsewhere). See
-//! `CLAUDE.md` for the constitution and `ARCHITECTURE.md` for the `unsafe` inventory.
-//!
-//! **Status:** Milestone 2 — parser + mmap loader + dequant for FP32/FP16/Q8_0 (M2a)
-//! and the K-quants Q4_K/Q6_K (M2b). Big-endian GGUF is not yet supported.
 
 mod dequant;
 mod error;
@@ -33,13 +21,10 @@ use reader::Cursor;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-gguf";
 
-/// Default tensor-data alignment when `general.alignment` is absent (GGUF spec).
 const DEFAULT_ALIGNMENT: u64 = 32;
 
-/// Backing storage for a loaded GGUF image.
 enum Store {
     #[cfg(unix)]
     Mapped(mmap::Mmap),
@@ -56,7 +41,6 @@ impl Store {
     }
 }
 
-/// A parsed GGUF model file: metadata, a tensor directory, and the backing bytes.
 pub struct GgufFile {
     store: Store,
     metadata: Metadata,
@@ -65,11 +49,6 @@ pub struct GgufFile {
 }
 
 impl GgufFile {
-    /// Opens and memory-maps a GGUF file from disk (read into a buffer on non-unix),
-    /// then parses its header, metadata, and tensor directory.
-    ///
-    /// # Errors
-    /// I/O or mmap failures, or any parse error (see [`GgufError`]).
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         #[cfg(unix)]
@@ -79,10 +58,6 @@ impl GgufFile {
         Self::parse(store)
     }
 
-    /// Parses a GGUF image already held in memory (used by tests and embedders).
-    ///
-    /// # Errors
-    /// Any parse error (see [`GgufError`]).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         Self::parse(Store::Owned(bytes.to_vec()))
     }
@@ -97,28 +72,21 @@ impl GgufFile {
         })
     }
 
-    /// The file's metadata.
     #[must_use]
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
     }
 
-    /// The tensor directory.
     #[must_use]
     pub fn tensors(&self) -> &[TensorInfo] {
         &self.tensors
     }
 
-    /// Looks up a tensor by name.
     #[must_use]
     pub fn tensor(&self, name: &str) -> Option<&TensorInfo> {
         self.tensors.iter().find(|t| t.name == name)
     }
 
-    /// Borrows the raw, still-quantized bytes of a tensor.
-    ///
-    /// # Errors
-    /// [`GgufError::TensorNotFound`], or a sizing/bounds error.
     pub fn tensor_bytes(&self, name: &str) -> Result<&[u8]> {
         let info = self
             .tensor(name)
@@ -134,10 +102,6 @@ impl GgufFile {
             })
     }
 
-    /// Dequantizes a tensor to a freshly-allocated `Vec<f32>`.
-    ///
-    /// # Errors
-    /// [`GgufError::TensorNotFound`], [`GgufError::UnsupportedQuant`], or a sizing error.
     pub fn dequantize(&self, name: &str) -> Result<Vec<f32>> {
         let info = self
             .tensor(name)
@@ -148,7 +112,6 @@ impl GgufFile {
         dequantize(ty, raw, n)
     }
 
-    /// Absolute `[start, end)` byte range of a tensor's data within the backing buffer.
     fn data_range(&self, info: &TensorInfo) -> Result<(usize, usize)> {
         let n = info.n_elements()?;
         let blen = info.ty.byte_len(n)?;
@@ -162,13 +125,10 @@ impl GgufFile {
     }
 }
 
-/// Rounds `pos` up to a multiple of `align` (which must be non-zero).
 fn align_up(pos: usize, align: usize) -> usize {
     pos.div_ceil(align) * align
 }
 
-/// Parses a whole GGUF image: header, metadata, tensor directory, and validates that
-/// every tensor's data range lies within the file.
 fn parse_image(bytes: &[u8]) -> Result<(Metadata, Vec<TensorInfo>, usize)> {
     let mut cur = Cursor::new(bytes);
     if cur.take(4)? != b"GGUF" {
@@ -243,7 +203,6 @@ mod tests {
     use super::*;
     use crate::metadata::MetadataArray;
 
-    /// A minimal little-endian GGUF writer for tests.
     struct Writer {
         buf: Vec<u8>,
     }
@@ -286,8 +245,8 @@ mod tests {
         }
         fn kv_f32_array(&mut self, key: &str, vals: &[f32]) {
             self.string(key);
-            self.u32(9); // array
-            self.u32(6); // f32 elements
+            self.u32(9);
+            self.u32(6);
             self.u64(vals.len() as u64);
             for &x in vals {
                 self.f32(x);
@@ -295,11 +254,11 @@ mod tests {
         }
         fn kv_i32_array(&mut self, key: &str, vals: &[i32]) {
             self.string(key);
-            self.u32(9); // array
-            self.u32(5); // i32 elements
+            self.u32(9);
+            self.u32(5);
             self.u64(vals.len() as u64);
             for &x in vals {
-                self.u32(x as u32); // i32 little-endian bit pattern
+                self.u32(x as u32);
             }
         }
         fn tensor_info(&mut self, name: &str, dims: &[u64], ty_id: u32, offset: u64) {
@@ -321,22 +280,19 @@ mod tests {
         }
     }
 
-    /// A comprehensive sample: 3 metadata KVs + an F32 tensor and a Q8_0 tensor.
     fn build_sample() -> Vec<u8> {
         let mut w = Writer::new();
         w.header(2, 3);
         w.kv_u32("answer", 42);
         w.kv_string("name", "crucible");
         w.kv_f32_array("vec", &[1.0, 2.0, 3.0]);
-        w.tensor_info("weights", &[4], 0, 0); // F32 [4] @ 0
-        w.tensor_info("q", &[32], 8, 32); // Q8_0 [32] @ 32
-        w.pad_to(32); // data section begins here
-                      // weights data: [1,2,3,4]
+        w.tensor_info("weights", &[4], 0, 0);
+        w.tensor_info("q", &[32], 8, 32);
+        w.pad_to(32);
         for v in [1.0f32, 2.0, 3.0, 4.0] {
             w.f32(v);
         }
-        w.pad(16); // pad relative 16..32
-                   // q data: d=f16(2.0)=0x4000, qs = 1..=32
+        w.pad(16);
         w.raw(&0x4000u16.to_le_bytes());
         for q in 1..=32i8 {
             w.buf.push(q as u8);
@@ -358,7 +314,7 @@ mod tests {
         );
         assert_eq!(f.metadata().get_i32_array("types"), Some(&[1, 6, -2][..]));
         assert_eq!(f.metadata().get_f32_array("missing"), None);
-        assert_eq!(f.metadata().get_i32_array("scores"), None); // wrong element type
+        assert_eq!(f.metadata().get_i32_array("scores"), None);
     }
 
     #[test]
@@ -382,8 +338,8 @@ mod tests {
         assert_eq!(f.dequantize("weights").unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
         let q = f.dequantize("q").unwrap();
         assert_eq!(q.len(), 32);
-        assert_eq!(q[0], 2.0); // 2.0 * 1
-        assert_eq!(q[31], 64.0); // 2.0 * 32
+        assert_eq!(q[0], 2.0);
+        assert_eq!(q[31], 64.0);
         assert!(f.dequantize("missing").is_err());
     }
 
@@ -393,7 +349,6 @@ mod tests {
             GgufFile::from_bytes(b"NOPEnope"),
             Err(GgufError::BadMagic)
         ));
-        // Good magic, bad version.
         let mut w = Writer::new();
         w.raw(b"GGUF");
         w.u32(99);
@@ -403,7 +358,6 @@ mod tests {
             GgufFile::from_bytes(&w.buf),
             Err(GgufError::UnsupportedVersion(99))
         ));
-        // Truncated header.
         assert!(GgufFile::from_bytes(b"GGUF\x03").is_err());
     }
 
@@ -423,8 +377,6 @@ mod tests {
             in_mem.dequantize("q").unwrap()
         );
     }
-
-    // --- helpers shared with proptests ---
 
     fn gguf_with_u32(key: &str, val: u32) -> Vec<u8> {
         let mut w = Writer::new();
@@ -456,21 +408,18 @@ mod tests {
         use proptest::prelude::*;
 
         proptest! {
-            /// The parser must never panic on arbitrary bytes — only return Ok/Err.
             #[test]
             fn never_panics_on_random_bytes(bytes in prop::collection::vec(any::<u8>(), 0..2048)) {
                 let _ = GgufFile::from_bytes(&bytes);
                 prop_assert!(true);
             }
 
-            /// A u32 metadata value round-trips through serialize → parse.
             #[test]
             fn u32_metadata_round_trips(key in "[a-z._]{1,24}", val in any::<u32>()) {
                 let f = GgufFile::from_bytes(&gguf_with_u32(&key, val)).unwrap();
                 prop_assert_eq!(f.metadata().get_u32(&key), Some(val));
             }
 
-            /// An F32 tensor round-trips through serialize → parse → dequantize.
             #[test]
             fn f32_tensor_round_trips(data in prop::collection::vec(-1e3f32..1e3, 1..64)) {
                 let f = GgufFile::from_bytes(&gguf_with_f32_tensor("t", &data)).unwrap();

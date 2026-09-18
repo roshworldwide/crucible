@@ -1,5 +1,3 @@
-//! A Metal GPU `matmul_bt` kernel matching `crucible_core::matmul_bt`.
-
 use std::ffi::c_void;
 
 use metal::{
@@ -8,9 +6,6 @@ use metal::{
 
 use crate::error::MetalError;
 
-/// MSL source for the matmul kernel, compiled from source at runtime via the Metal framework
-/// (no standalone Metal Toolchain CLI is required). One thread computes one output element; the
-/// `i >= m || j >= n` guard discards threads from the rounded-up dispatch grid.
 const MATMUL_BT_MSL: &str = r"
 #include <metal_stdlib>
 using namespace metal;
@@ -37,12 +32,6 @@ kernel void matmul_bt(
 }
 ";
 
-/// Validates the operand shapes for [`MetalContext::matmul_bt`] — pure CPU, no GPU device needed,
-/// so it is unit-testable on any (macOS) host. Returns the output length `m*n` on success.
-///
-/// Checks, in order: all dims `> 0`; each dim fits `u32` (the kernel receives them as `uint`, so a
-/// dim above `u32::MAX` would silently truncate); each product fits `usize`; and `a.len() == m*k`,
-/// `b.len() == n*k`. Mirrors `crucible-core`'s `gemm` validation split into a free helper.
 fn validate_dims(
     a_len: usize,
     b_len: usize,
@@ -95,13 +84,6 @@ fn validate_dims(
     })
 }
 
-/// Owns the Metal device, command queue, and compiled `matmul_bt` pipeline. Construct once and
-/// reuse across calls.
-///
-/// `MetalContext` is `Send + Sync`: `MTLDevice`, `MTLCommandQueue`, and `MTLComputePipelineState`
-/// are thread-safe Metal handles, and each `matmul_bt` call builds its own command buffer/encoder
-/// — so it may be shared across threads (e.g. behind an `Arc`). Concurrent calls are sound but
-/// serialize on the single queue; a future multi-stream design could add per-thread queues.
 pub struct MetalContext {
     device: Device,
     queue: CommandQueue,
@@ -109,13 +91,6 @@ pub struct MetalContext {
 }
 
 impl MetalContext {
-    /// Acquires the default Metal device, compiles the kernel from MSL source at runtime, and
-    /// builds its compute pipeline.
-    ///
-    /// # Errors
-    /// [`MetalError::NoDevice`] if no Metal device is present (headless/CI — not a bug);
-    /// [`MetalError::Compile`] / [`MetalError::PipelineCreation`] if, on a host that *does* have a
-    /// device, the kernel fails to compile or the pipeline cannot be built (a real defect).
     pub fn new() -> Result<Self, MetalError> {
         let device = Device::system_default().ok_or(MetalError::NoDevice)?;
         let library = device
@@ -135,13 +110,6 @@ impl MetalContext {
         })
     }
 
-    /// Computes `C[m,n] = A[m,k] · Bᵀ` on the GPU, with `b` stored `[n,k]` row-major — the same
-    /// layout as [`crucible_core::matmul_bt`], agreeing to ~`1e-3` (GPU fp summation order differs
-    /// from the CPU SIMD reduction, so the result is not bit-identical).
-    ///
-    /// # Errors
-    /// [`MetalError::ZeroDim`] if any dimension is zero (or a product overflows), or
-    /// [`MetalError::DimensionMismatch`] if `a.len() != m*k` or `b.len() != n*k`.
     pub fn matmul_bt(
         &self,
         a: &[f32],
@@ -153,8 +121,6 @@ impl MetalContext {
         let out_len = validate_dims(a.len(), b.len(), m, k, n)?;
 
         let shared = MTLResourceOptions::StorageModeShared;
-        // `new_buffer_with_data` copies the slice into a freshly-allocated Shared buffer during
-        // the call (the pointer is not retained), so passing the borrowed slices is sound.
         let buf_a = self.device.new_buffer_with_data(
             a.as_ptr().cast::<c_void>(),
             a.len() as u64 * 4,
@@ -178,7 +144,6 @@ impl MetalContext {
         encoder.set_buffer(1, Some(&buf_b), 0);
         encoder.set_buffer(2, Some(&buf_c), 0);
         encoder.set_buffer(3, Some(&buf_dims), 0);
-        // 2-D grid (x = output column 0..n, y = output row 0..m), rounded up to whole threadgroups.
         let threadgroup = MTLSize::new(16, 16, 1);
         let groups = MTLSize::new((n as u64).div_ceil(16), (m as u64).div_ceil(16), 1);
         encoder.dispatch_thread_groups(groups, threadgroup);
@@ -205,14 +170,9 @@ mod tests {
     use super::validate_dims;
     use crate::error::MetalError;
 
-    // These exercise the pure-CPU shape validation with NO Metal device — they run on any macOS
-    // host (GPU or headless) under `--features metal`, unlike the GPU parity test.
-
     #[test]
     fn validate_dims_accepts_valid_shapes_and_returns_out_len() {
-        // m=5, k=3, n=4 → a.len()=15, b.len()=12, out_len=m*n=20.
         assert_eq!(validate_dims(15, 12, 5, 3, 4), Ok(20));
-        // m=1 (the decode-time shape) is valid.
         assert_eq!(validate_dims(3, 6, 1, 3, 2), Ok(2));
     }
 

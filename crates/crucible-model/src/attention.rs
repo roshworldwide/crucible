@@ -1,16 +1,5 @@
-//! Causal, grouped-query scaled-dot-product attention (CLAUDE.md §6).
-
 use crucible_core::{dot, softmax_in_place};
 
-/// Computes attention for a single query position over a KV cache of `seq_len` rows.
-///
-/// * `q`: the query, `[n_heads * head_dim]` (RoPE already applied).
-/// * `k_cache`, `v_cache`: `[seq_len * kv_dim]` row-major by position, where
-///   `kv_dim = n_kv_heads * head_dim`. They hold exactly the visible positions
-///   (causality is enforced by the caller only appending up to the current token).
-///
-/// Grouped-query attention maps query head `h` to KV head `h / (n_heads / n_kv_heads)`.
-/// Returns the attention output `[n_heads * head_dim]`. Never panics for valid dims.
 #[must_use]
 pub fn attention(
     q: &[f32],
@@ -59,7 +48,6 @@ mod tests {
 
     #[test]
     fn single_position_returns_value() {
-        // seq_len=1 → softmax of one score is 1.0, so output == v[0] regardless of q.
         let q = [9.0, -3.0];
         let k = [0.5, 0.5];
         let v = [4.0, 7.0];
@@ -69,20 +57,17 @@ mod tests {
 
     #[test]
     fn zero_query_averages_values() {
-        // q=0 → all scores 0 → uniform softmax → output is the mean of V over positions.
         let q = [0.0, 0.0];
-        let k = [1.0, 2.0, 3.0, 4.0]; // 2 positions, kv_dim=2
-        let v = [2.0, 4.0, 6.0, 8.0]; // v[0]=[2,4], v[1]=[6,8]
+        let k = [1.0, 2.0, 3.0, 4.0];
+        let v = [2.0, 4.0, 6.0, 8.0];
         let out = attention(&q, &k, &v, 1, 1, 2, 2);
-        assert!(approx(&out, &[4.0, 6.0], 1e-6)); // mean of the two rows
+        assert!(approx(&out, &[4.0, 6.0], 1e-6));
     }
 
     #[test]
     fn grouped_query_shares_kv_head() {
-        // 2 query heads, 1 kv head → both heads attend over the same single-position KV,
-        // so each head's output equals v[0].
-        let q = [1.0, 2.0, 3.0, 4.0]; // 2 heads × head_dim 2
-        let k = [0.0, 0.0]; // 1 kv head, 1 position
+        let q = [1.0, 2.0, 3.0, 4.0];
+        let k = [0.0, 0.0];
         let v = [5.0, 6.0];
         let out = attention(&q, &k, &v, 2, 1, 2, 1);
         assert!(approx(&out, &[5.0, 6.0, 5.0, 6.0], 1e-6));

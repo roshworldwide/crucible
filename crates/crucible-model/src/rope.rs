@@ -1,14 +1,3 @@
-//! Rotary position embeddings (RoPE), CLAUDE.md §6.
-//!
-//! Convention: each head's first `rope_dims` dimensions are rotated as **consecutive
-//! pairs** `(x[2i], x[2i+1])` by angle `pos * theta^(-2i/rope_dims)` — the interleaved
-//! "NORM" convention used by llama.cpp for Llama. (The NeoX/HF "rotate-half" layout is a
-//! different convention; reconciling against a specific real model is integration work.)
-
-/// Applies RoPE in place to a packed `[n_heads * head_dim]` activation at position `pos`.
-///
-/// Only the first `rope_dims` (`<= head_dim`, even) dimensions of each head are rotated;
-/// any remaining dimensions are left unchanged. Never panics for valid dimensions.
 pub fn apply_rope_inplace(
     x: &mut [f32],
     pos: usize,
@@ -51,8 +40,6 @@ mod tests {
 
     #[test]
     fn hand_traced_single_pair() {
-        // head_dim=2, rope_dims=2, theta=10000, pos=1, i=0: freq=1, angle=1 rad.
-        // [1,0] -> [cos 1, sin 1].
         let mut x = [1.0, 0.0];
         apply_rope_inplace(&mut x, 1, 1, 2, 2, 10000.0);
         assert!(approx(&x, &[1.0f32.cos(), 1.0f32.sin()], 1e-6));

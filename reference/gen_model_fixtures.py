@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Generate numpy reference fixtures for crucible-model parity tests (CLAUDE.md §2.5).
-
-Dev-only oracle (numpy is NOT a shipped dependency; it lives here in reference/ per
-§2.1). Independently implements §6 RoPE and grouped-query causal attention, then emits
-the inputs + expected outputs as Rust `const` data. The Rust kernels in
-crates/crucible-model/src/{rope,attention}.rs must match these to 1e-3.
-
-Run:  python3 reference/gen_model_fixtures.py
-Output (committed):  crates/crucible-model/tests/fixtures/parity_data.rs
-"""
 
 import os
 import numpy as np
@@ -25,7 +15,6 @@ OUT = os.path.join(
 
 
 def apply_rope(x, pos, n_heads, head_dim, rope_dims, theta):
-    """§6 RoPE: rotate consecutive pairs (x[2i], x[2i+1]) by pos * theta^(-2i/rope_dims)."""
     x = x.astype(np.float32).copy()
     half = rope_dims // 2
     for h in range(n_heads):
@@ -42,7 +31,6 @@ def apply_rope(x, pos, n_heads, head_dim, rope_dims, theta):
 
 
 def attention(q, k, v, n_heads, n_kv_heads, head_dim, seq_len):
-    """Causal GQA scaled-dot-product attention over a full KV cache of seq_len rows."""
     kv_dim = n_kv_heads * head_dim
     group = n_heads // n_kv_heads
     scale = np.float32(1.0 / np.sqrt(head_dim))
@@ -64,7 +52,6 @@ def attention(q, k, v, n_heads, n_kv_heads, head_dim, seq_len):
 
 
 def matmul_bt(a, w, k, n):
-    """out[o] = dot(a, w[o*k:(o+1)*k]); w is row-major [n, k]."""
     out = np.zeros(n, dtype=np.float32)
     for o in range(n):
         out[o] = np.dot(a.astype(np.float32), w[o * k : (o + 1) * k].astype(np.float32))
@@ -86,7 +73,6 @@ def swiglu(h, wg, wu, wd, d, ffn):
 
 
 def forward(tokens, w, c):
-    """Full Llama forward; returns next-token logits after the last token."""
     d, nl, nh, nkv, hd, ffn, vocab, eps, theta = (
         c["d"], c["nl"], c["nh"], c["nkv"], c["hd"], c["ffn"], c["vocab"], c["eps"], c["theta"],
     )
@@ -120,12 +106,10 @@ def arr(a):
 
 
 def main():
-    # --- RoPE fixture ---
     r_heads, r_hd, r_dims, r_theta, r_pos = 2, 4, 4, 10000.0, 3
     r_in = np.array([0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8], dtype=np.float32)
     r_out = apply_rope(r_in, r_pos, r_heads, r_hd, r_dims, r_theta)
 
-    # --- Attention fixture (GQA: 2 query heads, 1 kv head) ---
     a_heads, a_kv, a_hd, a_seq = 2, 1, 4, 3
     a_q = np.array([0.2, -0.5, 0.1, 0.4, -0.3, 0.6, 0.2, -0.1], dtype=np.float32)
     a_k = np.array(
@@ -158,7 +142,6 @@ def main():
         f.write(f"const ATTN_EXPECTED: &[f32] = &[{arr(a_out)}];\n")
     print(f"wrote {OUT}")
 
-    # --- end-to-end forward fixture (toy 2-layer model) ---
     rng = np.random.default_rng(0)
     cfg = dict(d=4, nl=2, nh=2, nkv=1, hd=2, ffn=8, vocab=5, eps=1e-5, theta=10000.0)
     d, nl, nh, nkv, hd, ffn, vocab = (

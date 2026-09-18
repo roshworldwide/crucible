@@ -1,5 +1,3 @@
-//! The router builder and the inbound-only blocking server entrypoint.
-
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -15,9 +13,6 @@ use crate::handler::{
     ErrorBody, GenerateRequest, GenerateResponse, HandlerError, InferenceHandler,
 };
 
-/// Builds the axum router for `handler`, with the audit middleware layered on. Pure and
-/// synchronous — no runtime, no socket. This is the unit-test seam (driven in-process via
-/// `tower::ServiceExt::oneshot`, so functional tests never open a socket).
 pub fn app<H: InferenceHandler>(handler: Arc<H>) -> Router {
     Router::new()
         .route("/health", get(health::<H>))
@@ -26,15 +21,6 @@ pub fn app<H: InferenceHandler>(handler: Arc<H>) -> Router {
         .with_state(handler)
 }
 
-/// Binds `bind` as an inbound-only TCP listener, runs the HTTP server on an internally owned
-/// Tokio runtime, and blocks until a shutdown signal (SIGINT / SIGTERM). The bind and the
-/// shutdown are audit-logged. The caller stays synchronous and never names a socket type —
-/// `bind` is a plain string (e.g. `"127.0.0.1:8080"` from TOML config), so no dependent crate
-/// references a networking symbol (§2.2).
-///
-/// # Errors
-/// [`NetError::InvalidAddr`] (bad address), [`NetError::Runtime`] (runtime build),
-/// [`NetError::Bind`] (listener bind), or [`NetError::Serve`] (serve loop I/O error).
 pub fn serve_blocking<H: InferenceHandler>(bind: &str, handler: H) -> Result<()> {
     let addr: std::net::SocketAddr = bind.parse().map_err(|source| NetError::InvalidAddr {
         addr: bind.to_owned(),
@@ -47,13 +33,11 @@ pub fn serve_blocking<H: InferenceHandler>(bind: &str, handler: H) -> Result<()>
     runtime.block_on(serve_async(addr, Arc::new(handler)))
 }
 
-/// The async serve loop: bind inbound, serve until a shutdown signal. Never connects out.
 async fn serve_async<H: InferenceHandler>(
     addr: std::net::SocketAddr,
     handler: Arc<H>,
 ) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|source| {
-        // A failed inbound bind (port in use, permission denied) is security-relevant — audit it.
         tracing::warn!(target: AUDIT_TARGET, event = "bind_failed", %addr, error = %source, "inbound bind failed");
         NetError::Bind {
             addr: addr.to_string(),
@@ -71,7 +55,6 @@ async fn serve_async<H: InferenceHandler>(
     result
 }
 
-/// Resolves when the process receives SIGINT (or SIGTERM on unix). No socket is connected.
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -93,7 +76,6 @@ async fn shutdown_signal() {
     }
 }
 
-/// `GET /health` — 200 if the handler is healthy, else 503.
 async fn health<H: InferenceHandler>(State(handler): State<Arc<H>>) -> impl IntoResponse {
     if handler.healthy() {
         (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
@@ -105,8 +87,6 @@ async fn health<H: InferenceHandler>(State(handler): State<Arc<H>>) -> impl Into
     }
 }
 
-/// `POST /v1/generate` — resolves the tenant header, parses the JSON body, and delegates to
-/// the handler. Errors map to a status code and a JSON [`ErrorBody`]; no `unwrap`/`panic`.
 async fn generate<H: InferenceHandler>(
     State(handler): State<Arc<H>>,
     headers: HeaderMap,
@@ -137,7 +117,6 @@ async fn generate<H: InferenceHandler>(
     Ok(Json(response))
 }
 
-/// Maps a [`HandlerError`] to its HTTP status and JSON envelope.
 fn error_response(error: &HandlerError) -> (StatusCode, Json<ErrorBody>) {
     let (status, code, message) = match error {
         HandlerError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m.clone()),

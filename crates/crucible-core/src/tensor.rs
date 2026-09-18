@@ -1,13 +1,5 @@
-//! A minimal owned, row-major, `f32` tensor.
-//!
-//! This is a convenience wrapper for tests, fixtures, and callers that own their
-//! data. The hot-path kernels in this crate ([`crate::gemm`], [`crate::simd`])
-//! operate on `&[f32]` plus explicit dimensions, never on [`Tensor`], so weights
-//! borrowed from mmap'd GGUF data need not be copied into one.
-
 use crate::error::{CoreError, Result};
 
-/// A row-major, owned, `f32` tensor: a flat buffer plus its shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tensor {
     shape: Vec<usize>,
@@ -15,12 +7,6 @@ pub struct Tensor {
 }
 
 impl Tensor {
-    /// Builds a tensor, validating that `data.len()` equals the product of `shape`.
-    ///
-    /// A rank-0 shape (`[]`) denotes a scalar and requires `data.len() == 1`.
-    ///
-    /// # Errors
-    /// [`CoreError::LengthMismatch`] if the buffer length disagrees with `shape`.
     pub fn new(shape: Vec<usize>, data: Vec<f32>) -> Result<Self> {
         let expected = shape.iter().product::<usize>();
         if data.len() != expected {
@@ -33,7 +19,6 @@ impl Tensor {
         Ok(Self { shape, data })
     }
 
-    /// Builds a zero-filled tensor of the given shape.
     #[must_use]
     pub fn zeros(shape: Vec<usize>) -> Self {
         let n = shape.iter().product::<usize>();
@@ -43,39 +28,30 @@ impl Tensor {
         }
     }
 
-    /// The shape (dimension sizes), outermost first.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
-    /// Total element count (the product of [`Tensor::shape`]; `1` for a scalar).
     #[must_use]
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
-    /// True if the tensor holds no elements.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
-    /// The flat row-major buffer.
     #[must_use]
     pub fn as_slice(&self) -> &[f32] {
         &self.data
     }
 
-    /// The flat row-major buffer, mutably.
     pub fn as_mut_slice(&mut self) -> &mut [f32] {
         &mut self.data
     }
 
-    /// Interprets a rank-2 tensor as `(rows, cols)`.
-    ///
-    /// # Errors
-    /// [`CoreError::DimMismatch`] if the tensor is not rank-2.
     pub fn dims2(&self) -> Result<(usize, usize)> {
         match self.shape.as_slice() {
             [rows, cols] => Ok((*rows, *cols)),
@@ -87,10 +63,6 @@ impl Tensor {
         }
     }
 
-    /// Borrows row `r` of a rank-2 tensor as a contiguous slice.
-    ///
-    /// # Errors
-    /// [`CoreError::DimMismatch`] if the tensor is not rank-2 or `r` is out of range.
     pub fn row(&self, r: usize) -> Result<&[f32]> {
         let (rows, cols) = self.dims2()?;
         if r >= rows {

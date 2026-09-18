@@ -1,42 +1,22 @@
-//! Model hyperparameters parsed from GGUF metadata (Llama-architecture).
-
 use crate::error::{ModelError, Result};
 use crucible_gguf::Metadata;
 
-/// Resolved model hyperparameters for a Llama-style transformer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelConfig {
-    /// Number of transformer blocks.
     pub n_layers: usize,
-    /// Embedding/hidden dimension.
     pub d_model: usize,
-    /// Number of attention (query) heads.
     pub n_heads: usize,
-    /// Number of key/value heads (`<= n_heads` for grouped-query attention).
     pub n_kv_heads: usize,
-    /// Per-head dimension (`d_model / n_heads`).
     pub head_dim: usize,
-    /// Feed-forward hidden dimension.
     pub ffn_dim: usize,
-    /// Vocabulary size.
     pub n_vocab: usize,
-    /// RMSNorm epsilon.
     pub rms_eps: f32,
-    /// RoPE frequency base (θ).
     pub rope_theta: f32,
-    /// Number of dimensions RoPE rotates (usually `head_dim`).
     pub rope_dims: usize,
-    /// Maximum context length.
     pub context_length: usize,
 }
 
 impl ModelConfig {
-    /// Parses a [`ModelConfig`] from GGUF metadata.
-    ///
-    /// # Errors
-    /// [`ModelError::UnsupportedArchitecture`] if not `llama`;
-    /// [`ModelError::MissingMetadata`] for an absent required key;
-    /// [`ModelError::InvalidConfig`] if `d_model` is not divisible by `n_heads`.
     pub fn from_metadata(md: &Metadata) -> Result<Self> {
         let arch = md
             .get_string("general.architecture")
@@ -67,7 +47,6 @@ impl ModelConfig {
         }
         let head_dim = d_model / n_heads;
 
-        // Optional keys with Llama defaults.
         let n_kv_heads = md
             .get_u64("llama.attention.head_count_kv")
             .map_or(n_heads, |v| v as usize);
@@ -76,7 +55,6 @@ impl ModelConfig {
             .get_u64("llama.rope.dimension_count")
             .map_or(head_dim, |v| v as usize);
 
-        // Vocabulary size from the tokenizer token list.
         let n_vocab = md
             .get_string_array("tokenizer.ggml.tokens")
             .map(<[String]>::len)
@@ -103,13 +81,11 @@ impl ModelConfig {
         })
     }
 
-    /// Query projection output width (`n_heads * head_dim`).
     #[must_use]
     pub fn q_dim(&self) -> usize {
         self.n_heads * self.head_dim
     }
 
-    /// Key/value projection output width (`n_kv_heads * head_dim`).
     #[must_use]
     pub fn kv_dim(&self) -> usize {
         self.n_kv_heads * self.head_dim

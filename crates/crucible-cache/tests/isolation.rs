@@ -1,13 +1,3 @@
-//! The headline isolation test (CLAUDE.md §2.4, §7): random tenant-operation sequences,
-//! driven through the **public API only** (so the test cannot cheat by touching physical
-//! ids), checked against a pure shadow model and a tenant-identifying fingerprint scheme.
-//!
-//! After every step we assert: (a) tenant ranges are pairwise disjoint; (b) every owned
-//! physical page lies in its owner's range and the owner count matches the page table;
-//! (c) **non-interference** — a successful read returns zeros or the reading tenant's own
-//! fingerprint, *never* another tenant's; (d) outcomes match the shadow (correctness across
-//! eviction/free/realloc); (e) no read ever trips the tamper-evidence seal.
-
 use std::collections::{HashMap, VecDeque};
 
 use crucible_cache::{CacheConfig, CacheError, PagedKvCache};
@@ -16,19 +6,16 @@ use crucible_tenant::{Tenant, TenantRegistry};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
-const NT: usize = 4; // tenants
-const QUOTA: usize = 3; // pages per tenant
-const LOGICALS: u64 = 6; // logical-id space (> quota ⇒ forces eviction)
-const FPP: usize = 2; // floats per position
-const PP: usize = 16; // positions per page (CacheConfig::new fixes this at 16)
+const NT: usize = 4;
+const QUOTA: usize = 3;
+const LOGICALS: u64 = 6;
+const FPP: usize = 2;
+const PP: usize = 16;
 
-/// A tenant-identifying fingerprint, exact in `f32` (all components keep the value < 2^24)
-/// and `>= 1_000_000`, so 0.0 (an unwritten slot) is unambiguous.
 fn fingerprint(t_idx: usize, logical: u64, pos: usize) -> f32 {
     ((t_idx as u32 + 1) * 1_000_000 + logical as u32 * 1_000 + pos as u32) as f32
 }
 
-/// Recovers the owning tenant index from a read value, or `None` for an unwritten (zero) slot.
 fn tenant_of(v: f32) -> Option<usize> {
     if v == 0.0 {
         None
@@ -45,23 +32,20 @@ enum Op {
     Free(u64),
 }
 
-/// A normalized operation outcome, compared between the real cache and the shadow.
 #[derive(Debug, PartialEq, Eq)]
 enum Out {
     AllocOk,
     QuotaExhausted,
     WriteOk,
-    ReadOk(u32), // f32 bits of the (uniform) slot value
+    ReadOk(u32),
     UnknownPage,
     FreeOk,
 }
 
-/// Pure per-tenant shadow mirroring the cache's documented policy: per-tenant LRU + quota,
-/// recency advanced by alloc and write (reads do not mutate).
 #[derive(Clone)]
 struct Shadow {
-    live: HashMap<u64, Vec<Option<f32>>>, // logical -> per-position value (None = zeros)
-    lru: VecDeque<u64>,                   // front = least recently used
+    live: HashMap<u64, Vec<Option<f32>>>,
+    lru: VecDeque<u64>,
 }
 
 impl Shadow {
@@ -89,7 +73,7 @@ impl Shadow {
                 Some(victim) => {
                     self.live.remove(&victim);
                 }
-                None => return Out::QuotaExhausted, // quota == 0
+                None => return Out::QuotaExhausted,
             }
         }
         self.live.insert(logical, vec![None; PP]);
@@ -129,7 +113,6 @@ impl Shadow {
     }
 }
 
-/// Applies an op to the real cache, asserting non-interference on reads.
 fn apply_cache(
     c: &mut PagedKvCache,
     t: &Tenant,
@@ -172,7 +155,6 @@ fn apply_cache(
                     for &x in &out {
                         prop_assert_eq!(x, v, "slot is not uniform");
                     }
-                    // NON-INTERFERENCE: zeros, or this tenant's own fingerprint — never another's.
                     match tenant_of(v) {
                         None => prop_assert_eq!(v, 0.0),
                         Some(owner) => prop_assert_eq!(
@@ -209,9 +191,7 @@ fn apply_shadow(sh: &mut Shadow, t_idx: usize, op: &Op) -> Out {
     }
 }
 
-/// Structural invariants checked after every step.
 fn check_invariants(c: &PagedKvCache, tenants: &[Tenant]) -> Result<(), TestCaseError> {
-    // (a) ranges pairwise disjoint.
     for i in 0..tenants.len() {
         let ri = c.tenant_range(tenants[i].id());
         for tj in &tenants[i + 1..] {
@@ -228,7 +208,6 @@ fn check_invariants(c: &PagedKvCache, tenants: &[Tenant]) -> Result<(), TestCase
             );
         }
     }
-    // (b) every owned page lies in its owner's range; owner count == allocated_pages.
     let mut owned = vec![0usize; tenants.len()];
     for p in 0..c.physical_pages() {
         if let Some(oid) = c.owner_of(p) {
@@ -267,7 +246,6 @@ fn op_strategy() -> impl Strategy<Value = (usize, Op)> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(150))]
 
-    /// For any sequence of tenant operations, isolation and correctness hold at every step.
     #[test]
     fn isolation_invariant_holds(steps in prop::collection::vec(op_strategy(), 0..300)) {
         let mut reg = TenantRegistry::new([0xABu8; 32]);
@@ -287,9 +265,6 @@ proptest! {
     }
 }
 
-/// The §7 canonical "50 from A + 50 from B ⇒ zero cross-contamination", made explicit:
-/// two tenants write distinct patterns to the same logical ids and each reads back only its
-/// own, and the two never share a physical page.
 #[test]
 fn cross_tenant_no_contamination() {
     let mut reg = TenantRegistry::new([42u8; 32]);
@@ -313,7 +288,6 @@ fn cross_tenant_no_contamination() {
         assert_eq!(out, [100.0 + l as f32, 200.0 + l as f32]);
         c.read_position(&b, l, 0, &mut out).unwrap();
         assert_eq!(out, [900.0 + l as f32, 800.0 + l as f32]);
-        // A and B never share a physical frame for the same logical id.
         let pa = c.alloc(&a, l).unwrap();
         let pb = c.alloc(&b, l).unwrap();
         assert_ne!(pa, pb);

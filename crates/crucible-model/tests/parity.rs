@@ -1,12 +1,3 @@
-//! Numerical parity of RoPE and grouped-query attention against an independent numpy
-//! reference (CLAUDE.md §2.5 — "attention/RoPE must match a trusted reference to 1e-3").
-//!
-//! Fixtures are committed Rust `const` data; regenerate with
-//! `python3 reference/gen_model_fixtures.py`. CI runs only the committed fixtures (no
-//! Python). Bit-exact parity vs llama.cpp on a real model is a later integration test.
-
-// The fixture is @generated numpy output: its f32 literals carry more decimal digits than
-// f32 can distinguish (they still round to the intended value), so allow the precision lint.
 #![allow(clippy::excessive_precision)]
 
 use crucible_model::{apply_rope_inplace, attention};

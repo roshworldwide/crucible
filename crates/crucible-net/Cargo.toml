@@ -6,18 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# Networking dependencies are declared ONLY here. This crate directory is the sole
-# exemption in `cargo xtask lint-no-outbound` (§2.2), so axum/tokio/tower may be named
-# here and nowhere else (not even the root manifest — the lint scans Cargo.toml too).
-# NO TLS feature is enabled on any of them: TLS would pull `rustls`→`ring` or
-# `native-tls`→`openssl`, both forbidden deps (§2.1 / lint-deps). gRPC (tonic) is
-# intentionally deferred to a later milestone.
 [dependencies]
-# axum default features include json/http1/tokio/tracing and NO TLS. http2 is left off
-# (not in defaults) to keep `h2` out of the tree; HTTP/1.1 is sufficient inbound.
 axum = "0.8"
-# Internal runtime + inbound listener + graceful-shutdown signal. `net` = bind/listen
-# (inbound only; this crate makes no `connect()` call). `signal` = SIGINT/SIGTERM.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace"] }
@@ -27,8 +17,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# Drive the Router through `tower::ServiceExt::oneshot` with NO socket — zero outbound,
-# even in tests. The only socket a test touches is a bind-and-drop inbound listener.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

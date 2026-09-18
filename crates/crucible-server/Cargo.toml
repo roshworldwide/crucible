@@ -6,9 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# Reaches the network ONLY transitively via crucible-net (§4): this crate names no networking
-# symbol (bind is a String; it calls crucible_net::serve_blocking + implements InferenceHandler),
-# so `cargo xtask lint-no-outbound` passes for it. axum/tokio/etc. live only in crucible-net.
 [dependencies]
 crucible-engine = { path = "../crucible-engine" }
 crucible-net = { path = "../crucible-net" }
@@ -17,11 +14,9 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# The toy model+tokenizer fixture for the end-to-end test (dev-only feature, never shipped).
 crucible-engine = { path = "../crucible-engine", features = ["test-fixtures"] }
 crucible-gguf = { path = "../crucible-gguf" }
 serde_json = { workspace = true }
-# Drive the net Router in-process via tower::ServiceExt::oneshot — no socket, zero outbound.
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

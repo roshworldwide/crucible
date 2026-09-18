@@ -1,15 +1,3 @@
-//! Crucible server: TOML config, CLI, and the engine→net adapter — the air-gapped inference
-//! daemon. Wires the M11 [`MultiTenantEngine`](crucible_engine::MultiTenantEngine) to the M9
-//! [`crucible-net`](crucible_net) HTTP layer, completing the CLAUDE.md §3 request flow
-//! (Client HTTP → crucible-net → tenant registry → scheduler → engine → model).
-//!
-//! This crate reaches the network ONLY transitively through `crucible-net`: it names no
-//! networking symbol (the bind address is a plain string; it calls `crucible_net::serve_blocking`
-//! and implements `InferenceHandler`), so `cargo xtask lint-no-outbound` passes for it (§2.2).
-//! No `unsafe`.
-//!
-//! **Status:** Milestone 12 — the server binary; the §3 request flow is wired end to end.
-
 mod config;
 mod handler;
 
@@ -18,15 +6,8 @@ pub use handler::{EngineHandler, TenantResolver};
 
 use crucible_engine::{Engine, MultiTenantEngine, SchedulerConfig};
 
-/// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-server";
 
-/// Loads the model, builds the multi-tenant engine + handler, and serves inbound-only until a
-/// shutdown signal. Synchronous: `crucible_net::serve_blocking` owns the Tokio runtime internally
-/// and binds inbound-only.
-///
-/// # Errors
-/// [`ServerError::Engine`] (model load / scheduler config) or [`ServerError::Net`] (bind/serve).
 pub fn run(config: Config) -> Result<(), ServerError> {
     let engine = Engine::load(&config.model_path)?;
     let mte = MultiTenantEngine::new(engine, SchedulerConfig::new(config.max_batch_size))?;
@@ -36,7 +17,6 @@ pub fn run(config: Config) -> Result<(), ServerError> {
     Ok(())
 }
 
-/// Expands the `u64` config seed to the 32-byte registry seed (little-endian, zero-padded).
 fn seed_bytes(seed: u64) -> [u8; 32] {
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&seed.to_le_bytes());

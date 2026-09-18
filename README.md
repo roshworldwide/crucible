@@ -170,7 +170,6 @@ crates/
 xtask/                 # dev/lint task runner (lint-no-outbound, lint-deps, lint-unsafe-allow)
 Cargo.toml             # Cargo virtual workspace
 Cargo.lock             # committed
-ARCHITECTURE.md  ISOLATION_MODEL.md  BENCHMARKS.md  CLAUDE.md
 ```
 
 ## License

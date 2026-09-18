@@ -1,14 +1,3 @@
-//! Model config, weights, RoPE, attention, FFN (SwiGLU/ReLU), RMSNorm, blocks, and
-//! the LM head — the Llama-style transformer forward pass.
-//!
-//! Reads config from GGUF metadata and dequantized weights (`crucible-gguf`), and runs
-//! the forward pass on the hand-written kernels in `crucible-core`. See `CLAUDE.md` for
-//! the constitution. This crate uses no `unsafe`.
-//!
-//! **Status:** Milestone 3 — config, weights, embedding (M3a); RoPE + GQA attention
-//! with 1e-3 parity (M3b); SwiGLU FFN, KV cache, and the end-to-end `forward` (M3c).
-//! Next: tokenizer (M4) and the sampler/engine to drive real generation.
-
 mod attention;
 mod cache;
 mod config;
@@ -29,51 +18,35 @@ use crucible_core::{matmul_bt, rmsnorm};
 use crucible_gguf::GgufFile;
 use std::path::Path;
 
-/// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-model";
 
-/// A loaded model: resolved [`ModelConfig`] plus dequantized [`Weights`].
 pub struct Model {
     config: ModelConfig,
     weights: Weights,
 }
 
 impl Model {
-    /// Loads a model from a GGUF file on disk.
-    ///
-    /// # Errors
-    /// I/O, GGUF parse, or config/weight errors (see [`ModelError`]).
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let gguf = GgufFile::open(path)?;
         Self::from_gguf(&gguf)
     }
 
-    /// Builds a model from an already-parsed GGUF file.
-    ///
-    /// # Errors
-    /// Config or weight errors (see [`ModelError`]).
     pub fn from_gguf(gguf: &GgufFile) -> Result<Self> {
         let config = ModelConfig::from_metadata(gguf.metadata())?;
         let weights = Weights::load(gguf, &config)?;
         Ok(Self { config, weights })
     }
 
-    /// The model's configuration.
     #[must_use]
     pub fn config(&self) -> &ModelConfig {
         &self.config
     }
 
-    /// The model's weights.
     #[must_use]
     pub fn weights(&self) -> &Weights {
         &self.weights
     }
 
-    /// Borrows the embedding row for `token_id` (`[d_model]`).
-    ///
-    /// # Errors
-    /// [`ModelError::TokenOutOfRange`] if `token_id >= n_vocab`.
     pub fn embedding(&self, token_id: usize) -> Result<&[f32]> {
         let d = self.config.d_model;
         let oor = || ModelError::TokenOutOfRange {
@@ -90,21 +63,11 @@ impl Model {
             .ok_or_else(oor)
     }
 
-    /// Allocates a fresh [`KvCache`] sized for this model (one sequence).
     #[must_use]
     pub fn new_cache(&self) -> KvCache {
         KvCache::new(self.config.n_layers, self.config.kv_dim())
     }
 
-    /// Runs the transformer forward pass for the token at sequence position `pos`,
-    /// appending this token's K/V to `cache`, and returns the next-token logits
-    /// (`[n_vocab]`).
-    ///
-    /// Call once per token in order (prefill = positions `0..prompt_len`; decode = the
-    /// next position), reusing the same `cache`.
-    ///
-    /// # Errors
-    /// [`ModelError::TokenOutOfRange`] for a bad token, or a kernel error.
     pub fn forward(&self, token_id: usize, pos: usize, cache: &mut KvCache) -> Result<Vec<f32>> {
         let cfg = &self.config;
         let d = cfg.d_model;
@@ -114,7 +77,6 @@ impl Model {
         let mut normed = vec![0.0f32; d];
 
         for (l, layer) in self.weights.layers.iter().enumerate() {
-            // --- attention sub-layer ---
             rmsnorm(&x, &layer.attn_norm, cfg.rms_eps, &mut normed)?;
             let mut q = vec![0.0f32; q_dim];
             let mut k = vec![0.0f32; kv_dim];
@@ -155,7 +117,6 @@ impl Model {
                 *xi += oi;
             }
 
-            // --- feed-forward sub-layer ---
             rmsnorm(&x, &layer.ffn_norm, cfg.rms_eps, &mut normed)?;
             let ffn_out = swiglu(
                 &normed,
@@ -170,7 +131,6 @@ impl Model {
             }
         }
 
-        // --- final norm + LM head ---
         let mut final_normed = vec![0.0f32; d];
         rmsnorm(
             &x,
@@ -193,7 +153,6 @@ impl Model {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    //! A minimal little-endian GGUF image builder for model tests (all tensors F32).
 
     pub(crate) struct GgufBuilder {
         kv: Vec<u8>,
@@ -217,29 +176,29 @@ pub(crate) mod test_support {
 
         pub(crate) fn kv_u64(&mut self, key: &str, v: u64) {
             Self::push_string(&mut self.kv, key);
-            self.kv.extend_from_slice(&10u32.to_le_bytes()); // UINT64
+            self.kv.extend_from_slice(&10u32.to_le_bytes());
             self.kv.extend_from_slice(&v.to_le_bytes());
             self.kv_count += 1;
         }
 
         pub(crate) fn kv_f32(&mut self, key: &str, v: f32) {
             Self::push_string(&mut self.kv, key);
-            self.kv.extend_from_slice(&6u32.to_le_bytes()); // FLOAT32
+            self.kv.extend_from_slice(&6u32.to_le_bytes());
             self.kv.extend_from_slice(&v.to_le_bytes());
             self.kv_count += 1;
         }
 
         pub(crate) fn kv_string(&mut self, key: &str, v: &str) {
             Self::push_string(&mut self.kv, key);
-            self.kv.extend_from_slice(&8u32.to_le_bytes()); // STRING
+            self.kv.extend_from_slice(&8u32.to_le_bytes());
             Self::push_string(&mut self.kv, v);
             self.kv_count += 1;
         }
 
         pub(crate) fn kv_string_array(&mut self, key: &str, vals: &[&str]) {
             Self::push_string(&mut self.kv, key);
-            self.kv.extend_from_slice(&9u32.to_le_bytes()); // ARRAY
-            self.kv.extend_from_slice(&8u32.to_le_bytes()); // element STRING
+            self.kv.extend_from_slice(&9u32.to_le_bytes());
+            self.kv.extend_from_slice(&8u32.to_le_bytes());
             self.kv
                 .extend_from_slice(&(vals.len() as u64).to_le_bytes());
             for v in vals {
@@ -276,7 +235,7 @@ pub(crate) mod test_support {
                 for &d in dims {
                     buf.extend_from_slice(&d.to_le_bytes());
                 }
-                buf.extend_from_slice(&0u32.to_le_bytes()); // F32
+                buf.extend_from_slice(&0u32.to_le_bytes());
                 buf.extend_from_slice(&offset.to_le_bytes());
             }
             while !buf.len().is_multiple_of(32) {
@@ -296,7 +255,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// A 1-block toy Llama model: d_model=4, heads=2, kv_heads=1, head_dim=2, ffn=8, vocab=3.
     pub(crate) fn toy_gguf() -> Vec<u8> {
         let mut b = GgufBuilder::new();
         b.kv_string("general.architecture", "llama");
@@ -386,7 +344,6 @@ mod tests {
 
     #[test]
     fn missing_tensor_is_an_error() {
-        // Valid metadata but only the embedding tensor present.
         let mut b = GgufBuilder::new();
         b.kv_string("general.architecture", "llama");
         b.kv_u64("llama.block_count", 1);
@@ -406,7 +363,6 @@ mod tests {
         assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
     }
 
-    /// Builds a GGUF for the numpy-generated toy model from the `FW_*` fixture consts.
     fn build_forward_gguf() -> Vec<u8> {
         let d = FW_D_MODEL;
         let head_dim = d / FW_N_HEADS;

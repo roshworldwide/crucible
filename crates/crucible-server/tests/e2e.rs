@@ -1,17 +1,8 @@
-//! End-to-end: a real request flows through the `EngineHandler` adapter → `MultiTenantEngine` →
-//! the toy model → a response, exercising the full M12 handler path (tenant resolution, param
-//! mapping, generation, response/error shaping). The net→handler HTTP routing + JSON layer is
-//! covered by `crucible-net`'s own tests (M9) with a mock handler; this crate is not exempt from
-//! `lint-no-outbound`, so it drives the `InferenceHandler` trait directly rather than naming axum.
-
 use crucible_engine::{Engine, MultiTenantEngine, SchedulerConfig};
 use crucible_gguf::GgufFile;
 use crucible_net::{GenerateRequest, HandlerError, InferenceHandler};
 use crucible_server::{Config, EngineHandler, TenantResolver};
 
-/// Builds an `EngineHandler` over the toy GGUF (1-layer Llama + 8-token SPM vocab), with a
-/// config ceiling of 8 tokens, greedy, seed 5. Returns `Result` so this free helper stays
-/// `unwrap`-free (clippy's test exemption only covers `#[test]` bodies); callers unwrap.
 fn toy_handler() -> Result<EngineHandler, Box<dyn std::error::Error>> {
     let bytes = crucible_engine::fixtures::toy_engine_gguf(99, true);
     let gguf = GgufFile::from_bytes(&bytes)?;
@@ -47,12 +38,11 @@ async fn handler_generates_a_completion() {
         "tokens = {}",
         resp.tokens
     );
-    // completion is the decoded text of `tokens` (may be short, but tokens were produced).
 }
 
 #[tokio::test]
 async fn max_tokens_is_clamped_to_the_config_ceiling() {
-    let handler = toy_handler().unwrap(); // ceiling = 8
+    let handler = toy_handler().unwrap();
     let resp = handler
         .generate("t", request("the", Some(1000)))
         .await
@@ -71,8 +61,6 @@ async fn distinct_tenants_both_succeed_without_contamination() {
         .generate("beta", request("the cat", Some(4)))
         .await
         .unwrap();
-    // Distinct tenants, identical inputs + config seed ⇒ identical deterministic completions, and
-    // neither run corrupts the other (no error/contamination).
     assert_eq!(a.completion, b.completion);
     assert!(a.tokens >= 1);
 }
@@ -80,7 +68,7 @@ async fn distinct_tenants_both_succeed_without_contamination() {
 #[tokio::test]
 async fn overlong_prompt_is_a_bad_request() {
     let handler = toy_handler().unwrap();
-    let long = "cat ".repeat(50); // far more than the toy's context length (32)
+    let long = "cat ".repeat(50);
     let resp = handler.generate("t", request(&long, Some(4))).await;
     assert!(matches!(resp, Err(HandlerError::BadRequest(_))));
 }

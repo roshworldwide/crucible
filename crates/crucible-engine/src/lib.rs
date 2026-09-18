@@ -1,16 +1,3 @@
-//! Orchestration: ties the model, tokenizer, and sampler into a single generate loop.
-//!
-//! `Engine::load(gguf)` builds a [`crucible_model::Model`] and a
-//! [`crucible_tokenizer::Tokenizer`] from one GGUF file; `generate(prompt, params)`
-//! tokenizes, prefills, then autoregressively decodes (sampling each next token and
-//! feeding it back) until EOS, the token budget, or the context length.
-//!
-//! [`MultiTenantEngine`] (M11) wraps this with the M8 scheduler and per-request private caches
-//! to serve many tenants' requests concurrently, fairly, and with provable output
-//! non-interference (CLAUDE.md §2.4) — see its module docs. No `unsafe`.
-//!
-//! **Status:** Milestone 11 — multi-tenant, scheduler-driven engine over the M6 generate loop.
-
 mod error;
 mod multi;
 mod params;
@@ -18,7 +5,6 @@ mod params;
 pub use error::{EngineError, Result};
 pub use multi::{MultiTenantEngine, StepOutcome};
 pub use params::{GenerateParams, Generation};
-// Re-exported for convenience so callers need only depend on the engine.
 pub use crucible_sampler::SamplingParams;
 pub use crucible_scheduler::{Priority, RequestId, SchedulerConfig};
 pub use crucible_tenant::{Tenant, TenantId, TenantRegistry};
@@ -29,29 +15,19 @@ use crucible_sampler::Sampler;
 use crucible_tokenizer::Tokenizer;
 use std::path::Path;
 
-/// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-engine";
 
-/// A single-sequence inference engine: a model + its tokenizer.
 pub struct Engine {
     model: Model,
     tokenizer: Tokenizer,
 }
 
 impl Engine {
-    /// Loads an engine (model + tokenizer) from a GGUF file on disk.
-    ///
-    /// # Errors
-    /// I/O, GGUF, model, or tokenizer errors (see [`EngineError`]).
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let gguf = GgufFile::open(path)?;
         Self::from_gguf(&gguf)
     }
 
-    /// Builds an engine from an already-parsed GGUF file.
-    ///
-    /// # Errors
-    /// Model/tokenizer load errors, or [`EngineError::VocabMismatch`].
     pub fn from_gguf(gguf: &GgufFile) -> Result<Self> {
         let model = Model::from_gguf(gguf)?;
         let tokenizer = Tokenizer::from_gguf(gguf)?;
@@ -65,39 +41,20 @@ impl Engine {
         Ok(Self { model, tokenizer })
     }
 
-    /// The underlying model.
     #[must_use]
     pub fn model(&self) -> &Model {
         &self.model
     }
 
-    /// The underlying tokenizer.
     #[must_use]
     pub fn tokenizer(&self) -> &Tokenizer {
         &self.tokenizer
     }
 
-    /// Generates text from `prompt`.
-    ///
-    /// # Errors
-    /// See [`Engine::generate_stream`].
     pub fn generate(&self, prompt: &str, params: &GenerateParams) -> Result<Generation> {
         self.generate_stream(prompt, params, |_| {})
     }
 
-    /// Generates text from `prompt`, invoking `on_token` for each generated token id as it
-    /// is produced (streaming).
-    ///
-    /// Tokenizes (optionally with BOS), prefills the prompt to build the KV cache, then
-    /// autoregressively samples and feeds back tokens until the model emits EOS, the
-    /// `max_tokens` budget is reached, or the position reaches the model's context length.
-    /// Each call is self-contained (a fresh cache + a sampler seeded from `params.seed`),
-    /// so identical `(prompt, params)` reproduce the same tokens **on the same build**.
-    /// Cross-architecture bit-identity is governed by `crucible-core`'s SIMD parity (the
-    /// NEON-vs-scalar rounding caveat), not by this loop.
-    ///
-    /// # Errors
-    /// [`EngineError::EmptyPrompt`] if encoding yields no tokens, or a model/sampler error.
     pub fn generate_stream(
         &self,
         prompt: &str,
@@ -110,8 +67,6 @@ impl Engine {
         }
 
         let ctx = self.model.config().context_length;
-        // Fail loud rather than running the forward pass at illegal positions (the model
-        // does not itself bound `pos` against the context length).
         if prompt_ids.len() >= ctx {
             return Err(EngineError::ContextExceeded {
                 prompt_tokens: prompt_ids.len(),
@@ -123,15 +78,12 @@ impl Engine {
         let mut sampler = Sampler::new(params.seed);
         let mut pos = 0usize;
 
-        // Prefill: run every prompt token, keeping the final token's logits (which predict
-        // the first generated token).
         let mut logits = Vec::new();
         for &tok in &prompt_ids {
             logits = self.model.forward(tok as usize, pos, &mut cache)?;
             pos += 1;
         }
 
-        // Decode: sample, feed back, repeat.
         let mut tokens = Vec::new();
         let mut stopped_on_eos = false;
         while tokens.len() < params.max_tokens && pos < ctx {
@@ -156,13 +108,8 @@ impl Engine {
     }
 }
 
-/// Test-only GGUF fixtures, exposed for downstream crates' tests via the `test-fixtures`
-/// feature (e.g. `crucible-server`'s end-to-end test). Never part of a shipped build.
 #[cfg(feature = "test-fixtures")]
 pub mod fixtures {
-    /// Builds a combined toy GGUF — a 1-layer Llama (d=4) plus an 8-token SPM vocab in one
-    /// file — for end-to-end tests. `eos` parameterizes the EOS id; `add_space_prefix` sets the
-    /// tokenizer's leading-space behavior.
     #[must_use]
     pub fn toy_engine_gguf(eos: u32, add_space_prefix: bool) -> Vec<u8> {
         crate::test_support::toy_engine_gguf(eos, add_space_prefix)
@@ -171,9 +118,7 @@ pub mod fixtures {
 
 #[cfg(any(test, feature = "test-fixtures"))]
 mod test_support {
-    //! A combined toy-GGUF builder (model tensors + tokenizer vocab in one file).
 
-    /// Deterministic, varied weight fill so the toy model produces non-constant logits.
     fn fill(n: usize, salt: f32) -> Vec<f32> {
         (0..n)
             .map(|i| (i as f32 * 0.37 + salt).sin() * 0.25)
@@ -287,7 +232,7 @@ mod test_support {
                 for &d in dims {
                     buf.extend_from_slice(&d.to_le_bytes());
                 }
-                buf.extend_from_slice(&0u32.to_le_bytes()); // F32
+                buf.extend_from_slice(&0u32.to_le_bytes());
                 buf.extend_from_slice(&offset.to_le_bytes());
             }
             while !buf.len().is_multiple_of(32) {
@@ -307,13 +252,11 @@ mod test_support {
         }
     }
 
-    /// A tiny end-to-end model+tokenizer in one GGUF: 1-layer Llama (d=4, heads=2,
-    /// kv-heads=1, ffn=8) and an 8-token SPM vocab. `eos` parameterizes the EOS id.
     pub(crate) fn toy_engine_gguf(eos: u32, add_space_prefix: bool) -> Vec<u8> {
         let (d, n_vocab, ffn): (u64, u64, u64) = (4, 8, 8);
         let (n_heads, n_kv, head_dim): (u64, u64, u64) = (2, 1, 2);
-        let q_dim = n_heads * head_dim; // 4
-        let kv_dim = n_kv * head_dim; // 2
+        let q_dim = n_heads * head_dim;
+        let kv_dim = n_kv * head_dim;
         let usz = |x: u64| x as usize;
 
         let mut b = GgufBuilder::new();
@@ -392,8 +335,6 @@ mod tests {
     };
     use crucible_gguf::GgufFile;
 
-    /// Stochastic params (temperature 1.0) so each request's private sampler state matters —
-    /// the non-interference tests would be trivially satisfied by greedy decoding.
     fn stochastic(seed: u64, max_tokens: usize) -> GenerateParams {
         GenerateParams::default()
             .with_max_tokens(max_tokens)
@@ -401,7 +342,6 @@ mod tests {
             .with_sampling(SamplingParams::greedy().with_temperature(1.0))
     }
 
-    /// `eos = 99` is not a real token id (vocab is 8), so generation never stops on EOS.
     fn engine(eos: u32) -> Engine {
         let g = GgufFile::from_bytes(&toy_engine_gguf(eos, true)).unwrap();
         Engine::from_gguf(&g).unwrap()
@@ -424,19 +364,17 @@ mod tests {
 
     #[test]
     fn fills_exact_token_budget() {
-        // EOS disabled and well under context → exactly max_tokens are generated.
         let e = engine(99);
         let out = e
             .generate("the", &GenerateParams::default().with_max_tokens(3))
             .unwrap();
         assert_eq!(out.tokens.len(), 3);
         assert!(!out.stopped_on_eos);
-        assert!(out.prompt_tokens >= 1); // includes BOS
+        assert!(out.prompt_tokens >= 1);
     }
 
     #[test]
     fn greedy_sequence_is_a_known_golden() {
-        // Regression lock on the embed → forward → argmax → feed-back → decode wiring.
         let e = engine(99);
         let out = e
             .generate("the cat", &GenerateParams::default().with_max_tokens(8))
@@ -446,8 +384,6 @@ mod tests {
 
     #[test]
     fn stops_at_context_length() {
-        // ctx = 32; a short prompt + a large budget drives the decode loop to the context
-        // limit (the third terminator), generating exactly `ctx - prompt_tokens`.
         let e = engine(99);
         let out = e
             .generate("cat", &GenerateParams::default().with_max_tokens(64))
@@ -458,8 +394,8 @@ mod tests {
 
     #[test]
     fn prompt_exceeding_context_errors() {
-        let e = engine(99); // ctx = 32
-        let prompt = "cat ".repeat(40); // far more than 32 tokens
+        let e = engine(99);
+        let prompt = "cat ".repeat(40);
         assert!(matches!(
             e.generate(&prompt, &GenerateParams::default()),
             Err(EngineError::ContextExceeded { .. })
@@ -495,14 +431,13 @@ mod tests {
             .generate("the cat sat", &GenerateParams::default().with_max_tokens(8))
             .unwrap()
             .tokens;
-        assert_eq!(stochastic(7), stochastic(7)); // reproducible
-        assert_ne!(stochastic(7), stochastic(8)); // the seed is load-bearing
-        assert_ne!(stochastic(7), greedy); // the RNG path is actually exercised
+        assert_eq!(stochastic(7), stochastic(7));
+        assert_ne!(stochastic(7), stochastic(8));
+        assert_ne!(stochastic(7), greedy);
     }
 
     #[test]
     fn stops_on_eos() {
-        // Find the first greedy token T, then make T the EOS id → generation stops at once.
         let p = GenerateParams::default().with_max_tokens(6);
         let first = *engine(99)
             .generate("the cat", &p)
@@ -517,7 +452,6 @@ mod tests {
 
     #[test]
     fn empty_prompt_without_bos_errors() {
-        // With add_space_prefix=false, an empty prompt and no BOS yields zero tokens.
         let g = GgufFile::from_bytes(&toy_engine_gguf(99, false)).unwrap();
         let e = Engine::from_gguf(&g).unwrap();
         let p = GenerateParams::default().with_add_bos(false);
@@ -538,11 +472,6 @@ mod tests {
         assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
     }
 
-    // --- M11: multi-tenant, scheduler-driven engine ---
-
-    /// THE headline: interleaving requests from two tenants through the scheduler never perturbs
-    /// any request's output — each matches the result of running it ALONE (output non-interference,
-    /// §2.4). Stochastic sampling makes the per-request private sampler/cache load-bearing.
     #[test]
     fn interleaved_requests_match_single_tenant_baselines() {
         let base = engine(99);
@@ -560,7 +489,6 @@ mod tests {
         let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(4)).unwrap();
         let a1 = mte.submit(&ta, "the cat", &pa, Priority::Normal).unwrap();
         let b1 = mte.submit(&tb, "cat sat", &pb, Priority::High).unwrap();
-        // A second tenant-A request, identical to a1: a private cache ⇒ it must match a1 exactly.
         let a2 = mte.submit(&ta, "the cat", &pa, Priority::Low).unwrap();
         mte.run_to_completion().unwrap();
 
@@ -643,14 +571,14 @@ mod tests {
                 Priority::Normal,
             )
             .unwrap();
-        mte.step().unwrap(); // run one round
+        mte.step().unwrap();
         mte.cancel(id).unwrap();
-        assert!(mte.take_result(id).is_none()); // slot gone
+        assert!(mte.take_result(id).is_none());
         assert!(matches!(
             mte.cancel(id),
             Err(EngineError::UnknownRequest(_))
         ));
-        assert_eq!(mte.step().unwrap(), StepOutcome::Idle); // nothing runnable
+        assert_eq!(mte.step().unwrap(), StepOutcome::Idle);
     }
 
     #[test]
@@ -658,7 +586,7 @@ mod tests {
         let mut reg = TenantRegistry::new([4u8; 32]);
         let t = reg.register();
         let mut mte = MultiTenantEngine::new(engine(99), SchedulerConfig::new(2)).unwrap();
-        let long = "cat ".repeat(40); // far more than the toy's context length (32)
+        let long = "cat ".repeat(40);
         assert!(matches!(
             mte.submit(&t, &long, &GenerateParams::default(), Priority::Normal),
             Err(EngineError::ContextExceeded { .. })

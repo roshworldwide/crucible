@@ -1,23 +1,3 @@
-//! The **only** crate permitted to touch the network (CLAUDE.md §2.2): an inbound-only axum
-//! HTTP layer over Tokio, with a `tracing` audit log.
-//!
-//! Every socket here binds/listens only: there is **no** outbound code path — no `connect()`,
-//! no DNS, no HTTP client. The Tokio runtime is owned internally by [`serve_blocking`], whose
-//! address argument is a plain string, so no dependent crate ever names a socket type;
-//! `cargo xtask lint-no-outbound` enforces that no other crate references a networking symbol.
-//!
-//! The inference engine is reached through the generic [`InferenceHandler`] trait, so this
-//! crate is a standalone island (no other Crucible dependency) — the real engine is injected at
-//! a later integration milestone. gRPC (tonic) is intentionally deferred. Even the test suite
-//! never opens an outbound connection: functional tests drive the [`app`] router in-process via
-//! `tower::ServiceExt::oneshot`, and the only socket test merely binds an inbound listener.
-//!
-//! Part of the Crucible inference engine — a from-scratch, multi-tenant, air-gapped LLM
-//! runtime. See `CLAUDE.md` for the constitution and `ARCHITECTURE.md` for responsibilities.
-//! No `unsafe`.
-//!
-//! **Status:** Milestone 9 — inbound-only axum HTTP + tracing audit log.
-
 mod audit;
 mod error;
 mod handler;
@@ -28,7 +8,6 @@ pub use error::{NetError, Result};
 pub use handler::{ErrorBody, GenerateRequest, GenerateResponse, HandlerError, InferenceHandler};
 pub use server::{app, serve_blocking};
 
-/// Canonical crate name, surfaced in audit logs and diagnostics.
 pub const CRATE_NAME: &str = "crucible-net";
 
 #[cfg(test)]
@@ -42,13 +21,11 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    // --- a mock inference handler ---
-
     #[derive(Clone)]
     struct MockHandler {
         healthy: bool,
         fail: Option<HandlerError>,
-        seen: Arc<Mutex<Vec<(String, String)>>>, // (tenant, prompt)
+        seen: Arc<Mutex<Vec<(String, String)>>>,
     }
 
     impl MockHandler {
@@ -97,7 +74,6 @@ mod tests {
         }
     }
 
-    /// Drives one request through the router in-process (no socket, no connect).
     async fn call(handler: MockHandler, request: Request<Body>) -> (StatusCode, Vec<u8>) {
         let response = app(Arc::new(handler)).oneshot(request).await.unwrap();
         let status = response.status();
@@ -122,7 +98,6 @@ mod tests {
         builder.body(Body::from(body.to_owned())).unwrap()
     }
 
-    /// Drives one request and returns its status plus the single captured audit event.
     async fn call_capturing(
         handler: MockHandler,
         request: Request<Body>,
@@ -142,7 +117,6 @@ mod tests {
 
     #[test]
     fn serve_blocking_rejects_invalid_address() {
-        // A bad bind string fails before any runtime/socket work — a pure, socket-free branch.
         assert!(matches!(
             serve_blocking("not-an-addr", MockHandler::new()),
             Err(NetError::InvalidAddr { .. })
@@ -151,8 +125,6 @@ mod tests {
 
     #[test]
     fn crate_source_has_no_outbound_symbols() {
-        // `lint-no-outbound` EXCLUDES this crate (it is the trusted one), so guard our own
-        // source here. Needles are split so this test's own list does not self-trip the scan.
         let needles = [
             ["TcpStream::", "connect"].concat(),
             [".con", "nect("].concat(),
@@ -170,7 +142,7 @@ mod tests {
         ];
         for src in sources {
             for line in src.lines() {
-                let code = line.split("//").next().unwrap_or(line); // strip line comments
+                let code = line.split("//").next().unwrap_or(line);
                 for needle in &needles {
                     assert!(
                         !code.contains(needle.as_str()),
@@ -219,7 +191,6 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["completion"], "echo:hello");
         assert_eq!(v["tokens"], 7);
-        // The handler saw the exact tenant credential and prompt.
         let recorded = seen.lock().unwrap().clone();
         assert_eq!(
             recorded,
@@ -292,26 +263,16 @@ mod tests {
             .unwrap();
         let (status, e) = call_capturing(MockHandler::new(), request).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        // The corrupted bytes are NOT accepted as a credential nor leaked into the audit log.
         assert_eq!(e.get("tenant").map(String::as_str), Some("-"));
     }
 
     #[tokio::test]
     async fn bind_only_inbound_works_without_connect() {
-        // Proves inbound binding works; NO client ever connects. The only socket a test touches.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         assert!(addr.port() > 0);
         drop(listener);
     }
-
-    // --- audit-log capture (parallel-safe) ---
-    //
-    // `tracing` caches per-callsite interest globally, so a thread-local `set_default` can be
-    // poisoned by a sibling test firing the audit event first with no subscriber installed.
-    // Instead install ONE global subscriber (once — which rebuilds the interest cache) whose
-    // layer records audit events into a thread-local buffer; each `#[tokio::test]` runs on a
-    // current-thread runtime, so it observes only its own thread's events.
 
     use std::cell::RefCell;
 
@@ -382,7 +343,6 @@ mod tests {
 
     #[tokio::test]
     async fn audit_records_401_with_dash_tenant() {
-        // The unauthenticated path is still audited, with the tenant fallback "-".
         let (status, e) = call_capturing(
             MockHandler::new(),
             post_generate(None, r#"{"prompt":"hi"}"#),
@@ -406,7 +366,6 @@ mod tests {
 
     #[tokio::test]
     async fn audit_records_unmatched_route_404() {
-        // The fallback path an attacker probes is audited because the layer wraps the router.
         let (status, e) = call_capturing(
             MockHandler::new(),
             Request::get("/v1/nonsense").body(Body::empty()).unwrap(),

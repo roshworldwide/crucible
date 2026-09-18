@@ -10,7 +10,7 @@
 /fixtures/models/
 
 # The reference/ oracle directory is dev-only and may contain PyTorch/llama.cpp
-# checkouts; it must never be linked by a shipped crate (CLAUDE.md §2.1). Ignore its
+# checkouts; it must never be linked by a shipped crate. Ignore its
 # contents but keep the committed *.py oracle scripts (they generate test fixtures).
 /reference/*
 !/reference/*.py

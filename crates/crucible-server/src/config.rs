@@ -1,30 +1,20 @@
-//! Server configuration, deserialized from a TOML file (CLAUDE.md §5).
-
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use thiserror::Error;
 
-/// Server configuration.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)] // a typo'd key is a clear error, not a silent default
+#[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Path to the GGUF model file to load.
     pub model_path: PathBuf,
-    /// Inbound bind address, e.g. `"127.0.0.1:8080"`. A plain string (NOT a `SocketAddr` — naming
-    /// that type here would trip `lint-no-outbound`, §2.2); `crucible-net` parses it.
     #[serde(default = "default_bind")]
     pub bind: String,
-    /// Scheduler max batch size (within-tenant). Must be `> 0`.
     #[serde(default = "default_max_batch_size")]
     pub max_batch_size: usize,
-    /// Default new-token budget when a request omits `max_tokens`; also the clamp ceiling.
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
-    /// Base RNG seed for generation (reproducibility, §2.5).
     #[serde(default)]
     pub seed: u64,
-    /// Default sampling temperature when a request omits `temperature` (`0.0` ⇒ greedy).
     #[serde(default)]
     pub temperature: f32,
 }
@@ -40,11 +30,6 @@ fn default_max_tokens() -> u32 {
 }
 
 impl Config {
-    /// Reads and parses a TOML config file, then validates it.
-    ///
-    /// # Errors
-    /// [`ServerError::Io`] (read), [`ServerError::Toml`] (parse), or
-    /// [`ServerError::InvalidConfig`] (semantic validation).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ServerError> {
         let path = path.as_ref();
         let text = std::fs::read_to_string(path).map_err(|source| ServerError::Io {
@@ -56,7 +41,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Validates the semantic constraints the type system cannot express.
     pub(crate) fn validate(&self) -> Result<(), ServerError> {
         if self.max_batch_size == 0 {
             return Err(ServerError::InvalidConfig("max_batch_size must be > 0"));
@@ -64,7 +48,6 @@ impl Config {
         if self.max_tokens == 0 {
             return Err(ServerError::InvalidConfig("max_tokens must be > 0"));
         }
-        // Only a cheap shape check — crucible-net does the real parse and surfaces InvalidAddr.
         if !self.bind.contains(':') {
             return Err(ServerError::InvalidConfig("bind must be \"host:port\""));
         }
@@ -72,33 +55,25 @@ impl Config {
     }
 }
 
-/// Errors raised while configuring or starting the server.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ServerError {
-    /// Reading the config file failed.
     #[error("reading config {path}: {source}")]
     Io {
-        /// The config path that could not be read.
         path: PathBuf,
-        /// The underlying I/O error.
         #[source]
         source: std::io::Error,
     },
 
-    /// Parsing the TOML config failed.
     #[error("parsing config: {0}")]
     Toml(#[from] toml::de::Error),
 
-    /// The config parsed but violated a semantic constraint.
     #[error("invalid config: {0}")]
     InvalidConfig(&'static str),
 
-    /// Loading the model or building the engine failed.
     #[error("engine: {0}")]
     Engine(#[from] crucible_engine::EngineError),
 
-    /// The server failed to bind or serve (surfaced by `crucible-net`).
     #[error("net: {0}")]
     Net(#[from] crucible_net::NetError),
 }

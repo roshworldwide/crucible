@@ -1,31 +1,18 @@
-//! The SPM vocabulary: token data loaded from GGUF, plus lookup indexes.
-
 use crate::error::{Result, TokenizerError};
 use crucible_gguf::GgufFile;
 use std::collections::HashMap;
 
-/// SPM token classes (the `tokenizer.ggml.token_type` codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenType {
-    /// Ordinary mergeable piece (code 1).
     Normal,
-    /// The unknown / `<unk>` token (code 2).
     Unknown,
-    /// Control token, e.g. `<s>` / `</s>` — invisible in decoded text (code 3).
     Control,
-    /// User-defined / added token (code 4).
     UserDefined,
-    /// Unused slot (code 5).
     Unused,
-    /// Single-byte token `<0xNN>` used for byte fallback (code 6).
     Byte,
 }
 
 impl TokenType {
-    /// Maps a GGUF `token_type` code to a [`TokenType`].
-    ///
-    /// # Errors
-    /// [`TokenizerError::UnknownTokenType`] for an unrecognized code.
     pub fn from_code(code: i32) -> Result<Self> {
         Ok(match code {
             1 => Self::Normal,
@@ -39,7 +26,6 @@ impl TokenType {
     }
 }
 
-/// Parses a byte-fallback token string `"<0xNN>"` into its raw byte value.
 fn parse_byte_token(s: &str) -> Option<u8> {
     let b = s.as_bytes();
     if b.len() == 6 && &b[..3] == b"<0x" && b[5] == b'>' {
@@ -49,34 +35,21 @@ fn parse_byte_token(s: &str) -> Option<u8> {
     }
 }
 
-/// A loaded SentencePiece ("llama") vocabulary.
 pub struct Vocab {
     pub(crate) tokens: Vec<String>,
-    /// Merge scores, indexed by id (read by encode).
     pub(crate) scores: Vec<f32>,
     pub(crate) types: Vec<TokenType>,
-    /// Exact piece → id, for bigram lookup (read by encode).
     pub(crate) token_to_id: HashMap<String, u32>,
-    /// Raw byte 0..=255 → id of its `<0xNN>` token, for byte fallback (read by encode).
     pub(crate) byte_to_id: [Option<u32>; 256],
-    /// id → raw byte value, for BYTE-typed tokens (used by decode).
     pub(crate) byte_val: Vec<Option<u8>>,
     pub(crate) bos_id: Option<u32>,
     pub(crate) eos_id: Option<u32>,
     pub(crate) unk_id: Option<u32>,
-    /// `unk_id` resolved to a concrete id (default 0) for panic-free byte fallback.
     pub(crate) unk_resolved: u32,
-    /// Whether to prepend a leading `▁` on encode / strip it on decode.
     pub(crate) add_space_prefix: bool,
 }
 
 impl Vocab {
-    /// Loads an SPM (`llama`) vocabulary from a GGUF file's tokenizer metadata.
-    ///
-    /// # Errors
-    /// [`TokenizerError::UnsupportedModel`] unless `tokenizer.ggml.model == "llama"`;
-    /// [`TokenizerError::MissingMetadata`] for an absent required array;
-    /// [`TokenizerError::VocabLengthMismatch`] / [`TokenizerError::UnknownTokenType`].
     pub fn from_gguf(g: &GgufFile) -> Result<Self> {
         let md = g.metadata();
         let model = md
@@ -114,7 +87,6 @@ impl Vocab {
         let mut byte_val = vec![None; tokens.len()];
         for (id, (piece, &ty)) in tokens.iter().zip(&types).enumerate() {
             let id = id as u32;
-            // First id wins on duplicate pieces, for deterministic lookup.
             token_to_id.entry(piece.clone()).or_insert(id);
             if ty == TokenType::Byte {
                 if let Some(b) = parse_byte_token(piece) {
@@ -146,37 +118,31 @@ impl Vocab {
         })
     }
 
-    /// Number of tokens in the vocabulary.
     #[must_use]
     pub fn size(&self) -> usize {
         self.tokens.len()
     }
 
-    /// The beginning-of-sequence token id, if declared.
     #[must_use]
     pub fn bos_id(&self) -> Option<u32> {
         self.bos_id
     }
 
-    /// The end-of-sequence token id, if declared.
     #[must_use]
     pub fn eos_id(&self) -> Option<u32> {
         self.eos_id
     }
 
-    /// The unknown token id, if declared.
     #[must_use]
     pub fn unk_id(&self) -> Option<u32> {
         self.unk_id
     }
 
-    /// The piece string for `id`, if in range.
     #[must_use]
     pub fn token(&self, id: u32) -> Option<&str> {
         self.tokens.get(id as usize).map(String::as_str)
     }
 
-    /// The token type for `id`, if in range.
     #[must_use]
     pub fn token_type(&self, id: u32) -> Option<TokenType> {
         self.types.get(id as usize).copied()

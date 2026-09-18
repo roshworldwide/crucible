@@ -1,27 +1,11 @@
-//! Numerically-stable softmax (CLAUDE.md §2.5: subtract the row max before `exp`).
-//!
-//! Inputs are expected to be finite or `-inf` (the latter is how attention masks an
-//! position). `+inf` is **not** a supported input. The all-`-inf` case (e.g. a fully
-//! masked row) is defined to produce a uniform distribution rather than `NaN`.
-
 use crate::error::{CoreError, Result};
 
-/// Stable softmax in place over `x`: subtract the max, exponentiate, normalise.
-///
-/// * empty slice → no-op.
-/// * single element → `1.0`.
-/// * all `-inf` → uniform `1/len` (the max-shift would otherwise give `0/0`).
-///
-/// Never panics.
 pub fn softmax_in_place(x: &mut [f32]) {
     if x.is_empty() {
         return;
     }
-    // Row max via `fold` (not `max_by(...).unwrap()`, which §2.6 forbids). `f32::max`
-    // returns the non-NaN operand, so a stray NaN does not poison the reduction.
     let max = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if max == f32::NEG_INFINITY {
-        // Every element is `-inf` (a fully masked row): define the result as uniform.
         x.fill(1.0 / x.len() as f32);
         return;
     }
@@ -31,18 +15,12 @@ pub fn softmax_in_place(x: &mut [f32]) {
         *v = e;
         sum += e;
     }
-    // The max lane contributes `exp(0) == 1`, so `sum >= 1.0` — never a divide-by-zero.
     let inv = 1.0 / sum;
     for v in x.iter_mut() {
         *v *= inv;
     }
 }
 
-/// Row-wise stable softmax over a row-major `[rows, cols]` matrix, in place.
-///
-/// # Errors
-/// [`CoreError::ZeroDim`] if `cols == 0`; [`CoreError::LengthMismatch`] if
-/// `x.len() != rows * cols`.
 pub fn softmax_rows(x: &mut [f32], rows: usize, cols: usize) -> Result<()> {
     if cols == 0 {
         return Err(CoreError::ZeroDim {
@@ -75,7 +53,6 @@ mod tests {
     fn known_distribution() {
         let mut x = [1.0, 2.0, 3.0];
         softmax_in_place(&mut x);
-        // exp normalised: ~[0.0900, 0.2447, 0.6652]
         assert!(approx(x[0], 0.090_030_57));
         assert!(approx(x[1], 0.244_728_47));
         assert!(approx(x[2], 0.665_240_96));
@@ -85,7 +62,7 @@ mod tests {
     #[test]
     fn empty_and_single() {
         let mut e: [f32; 0] = [];
-        softmax_in_place(&mut e); // no panic
+        softmax_in_place(&mut e);
         let mut s = [42.0];
         softmax_in_place(&mut s);
         assert_eq!(s, [1.0]);
@@ -100,7 +77,6 @@ mod tests {
 
     #[test]
     fn masking_with_neg_inf() {
-        // A masked position (-inf) contributes 0 probability; the rest normalise.
         let mut x = [1.0, f32::NEG_INFINITY, 1.0];
         softmax_in_place(&mut x);
         assert!(approx(x[0], 0.5));
@@ -117,12 +93,12 @@ mod tests {
 
     #[test]
     fn rows_are_independent_and_validated() {
-        let mut x = [1.0, 1.0, 0.0, 1.0]; // 2 rows of 2
+        let mut x = [1.0, 1.0, 0.0, 1.0];
         softmax_rows(&mut x, 2, 2).unwrap();
         assert!(approx(x[0], 0.5) && approx(x[1], 0.5));
         assert!(approx(x[2] + x[3], 1.0));
-        assert!(softmax_rows(&mut [0.0; 3], 2, 2).is_err()); // bad length
-        assert!(softmax_rows(&mut [], 0, 0).is_err()); // zero cols
+        assert!(softmax_rows(&mut [0.0; 3], 2, 2).is_err());
+        assert!(softmax_rows(&mut [], 0, 0).is_err());
     }
 }
 
@@ -131,7 +107,6 @@ mod proptests {
     use super::softmax_in_place;
     use proptest::prelude::*;
 
-    /// Finite inputs in a range that keeps `exp` well within f32.
     fn finite_row() -> impl Strategy<Value = Vec<f32>> {
         prop::collection::vec(-30.0f32..30.0, 1..64)
     }
@@ -150,7 +125,6 @@ mod proptests {
             prop_assert!(x.iter().all(|&v| (0.0..=1.0).contains(&v)));
         }
 
-        /// §2.5 stability made executable: softmax is invariant to adding a constant.
         #[test]
         fn shift_invariant(x in finite_row(), c in -20.0f32..20.0) {
             let mut a = x.clone();
